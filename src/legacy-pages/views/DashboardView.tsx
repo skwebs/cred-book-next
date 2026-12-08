@@ -2,7 +2,31 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CreditCard, Pencil, Wallet } from 'lucide-react';
 import type { Card, DashboardData, StateSetter } from './view-types';
+import { formatDateOnly } from '../../lib/date-utils';
 type Props = { [key: string]: any; activeCards: Card[]; cards: Card[]; dashboard: DashboardData | null; setSummaryExpanded: StateSetter<boolean>; setCardsExpanded: StateSetter<boolean>; onMakePaymentForCard: (card: Card) => void; onViewCardDetails: (card: Card) => void; onEditCardFromDues: (card: Card) => void };
+
+function daysUntilDate(dateValue: unknown): number | null {
+  const value = String(dateValue || '').slice(0, 10);
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return null;
+  const target = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  if (Number.isNaN(target.getTime()) || target.getFullYear() !== Number(match[1]) || target.getMonth() !== Number(match[2]) - 1 || target.getDate() !== Number(match[3])) return null;
+  target.setHours(0, 0, 0, 0);
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  return Math.round((target.getTime() - today.getTime()) / 86400000);
+}
+
+function cycleEndStatus(cycleEndValue: unknown) {
+  const days = daysUntilDate(cycleEndValue);
+  if (days === null) return null;
+  if (days < 0) {
+    const elapsed = Math.abs(days);
+    return { label: `Cycle ended ${elapsed} ${elapsed === 1 ? 'day' : 'days'} ago`, color: 'text-slate-600 dark:text-neutral-400' };
+  }
+  if (days === 0) return { label: 'Cycle ends today', color: 'text-amber-700 dark:text-amber-400' };
+  return { label: `Cycle ends in ${days} ${days === 1 ? 'day' : 'days'}`, color: 'text-slate-600 dark:text-neutral-400' };
+}
 
 function statementDueStatus(dueDateValue: unknown) {
   const dueDateText = String(dueDateValue || '').slice(0, 10);
@@ -15,10 +39,10 @@ function statementDueStatus(dueDateValue: unknown) {
   const daysUntilDue = Math.round((dueDate.getTime() - today.getTime()) / 86400000);
   if (daysUntilDue < 0) {
     const overdueDays = Math.abs(daysUntilDue);
-    return { label: `Overdue ${overdueDays} ${overdueDays === 1 ? 'day' : 'days'}`, color: 'text-red-400' };
+    return { label: `Overdue ${overdueDays} ${overdueDays === 1 ? 'day' : 'days'}`, color: 'text-red-700 dark:text-red-400' };
   }
-  if (daysUntilDue === 0) return { label: 'Due today', color: 'text-amber-400' };
-  return { label: `Due in ${daysUntilDue} ${daysUntilDue === 1 ? 'day' : 'days'}`, color: 'text-amber-400' };
+  if (daysUntilDue === 0) return { label: 'Due today', color: 'text-amber-700 dark:text-amber-400' };
+  return { label: `Due in ${daysUntilDue} ${daysUntilDue === 1 ? 'day' : 'days'}`, color: 'text-amber-700 dark:text-amber-400' };
 }
 
 type DuesBillRowProps = {
@@ -115,7 +139,7 @@ function DuesBillRow({ card, title, dueDate, amountMinor, dueStatus, day, format
       >
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-medium">{title}</span>
-          <span className="mt-0.5 block text-[11px] text-neutral-500">{dueDate ? `Due ${day(dueDate)}` : 'No dues'}</span>
+          <span className="mt-0.5 block text-[11px] text-neutral-500">{dueDate ? `Dues on ${formatDateOnly(String(dueDate), 'DD MMM YYYY')}` : 'No dues'}</span>
         </span>
         <span className="flex shrink-0 flex-col items-end">
           <span className="text-sm font-semibold tabular-nums">{formatAmount(amountMinor)}</span>
@@ -145,12 +169,20 @@ function DuesBillRow({ card, title, dueDate, amountMinor, dueStatus, day, format
 
 
 export default function DashboardView(props: Props) {
-  const { Activity, CalendarDays, ChevronDown, ChevronRight, CreditCard, Empty, Link, ModalLink, Plus, TxnRow, onCopyTxn, onDeleteTxn, onEditTxn, onViewTxn, activeCards, budgetMinor, budgetMonth, budgetPct, calendarMonthSpend, cards, cardsExpanded, currentSpend, dashboard, dashboardMoney, day, excessPct, fillBudgetPct, followingBudgetSpend, goTab, money, monthLabel, nextBudgetMonth, nextBudgetPct, nextBudgetSpend, nextExcessPct, nextFillBudgetPct, nextMonthUnpaid, overviewIndex, overviewTrackRef, previousBudgetMonth, previousDues, setActiveCard, setCardsExpanded, setCycle, setEditTxn, setOverviewIndex, setSummaryExpanded, summaryExpanded, statements = [], onMakePaymentForCard, onViewCardDetails, onEditCardFromDues } = props;
+  const { Activity, CalendarDays, ChevronDown, ChevronRight, CreditCard, Empty, Link, ModalLink, Plus, TxnRow, onCopyTxn, onDeleteTxn, onEditTxn, onViewTxn, upcomingBills = [], activeCards, budgetMinor, budgetMonth, budgetPct, previousCalendarMonthSpend, budgetCalendarMonthSpend, cards, cardsExpanded, currentSpend, dashboard, dashboardMoney, day, excessPct, fillBudgetPct, followingBudgetSpend, goTab, money, monthLabel, nextBudgetMonth, nextBudgetPct, nextBudgetSpend, nextExcessPct, nextFillBudgetPct, nextMonthUnpaid, monthlyOutstanding = 0, priorOutstanding = 0, historicalOutstanding = nextMonthUnpaid, outstandingDisplayMode = 'both', overviewIndex, overviewTrackRef, previousBudgetMonth, previousDues, setActiveCard, setCardsExpanded, setCycle, setEditTxn, setOverviewIndex, setSummaryExpanded, summaryExpanded, statements = [], onMakePaymentForCard, onViewCardDetails, onEditCardFromDues } = props;
   const latestTransactions = dashboard?.latest ?? [];
-  const [activityTab, setActivityTab] = useState<'dues' | 'recent'>(() => {
+  // Monthly overview compares the complete Upcoming Bills total with the budget.
+  // Generated statement dues and not-yet-generated cycle spend are already
+  // combined by calculateUpcomingBills; do not substitute billed-only totals.
+  const upcomingBillsMinor = upcomingBills.reduce((sum: number, item: any) => sum + Number(item.amountMinor || 0), 0);
+  const upcomingBudgetPct = budgetMinor > 0 ? upcomingBillsMinor / budgetMinor * 100 : (upcomingBillsMinor > 0 ? Infinity : 0);
+  const upcomingFillBudgetPct = budgetMinor > 0 ? (upcomingBillsMinor > budgetMinor ? budgetMinor / upcomingBillsMinor * 100 : Math.min(100, upcomingBudgetPct)) : 0;
+  const upcomingExcessPct = upcomingBillsMinor > budgetMinor && upcomingBillsMinor > 0 ? (upcomingBillsMinor - budgetMinor) / upcomingBillsMinor * 100 : (budgetMinor === 0 && upcomingBillsMinor > 0 ? 100 : 0);
+  const [activityTab, setActivityTab] = useState<'dues' | 'upcoming' | 'recent'>(() => {
     if (typeof window === 'undefined') return 'dues';
     try {
-      return window.localStorage.getItem('ccm-dashboard-activity-tab') === 'recent' ? 'recent' : 'dues';
+      const savedTab = window.localStorage.getItem('ccm-dashboard-activity-tab');
+      return savedTab === 'recent' || savedTab === 'upcoming' ? savedTab : 'dues';
     } catch {
       return 'dues';
     }
@@ -196,16 +228,16 @@ export default function DashboardView(props: Props) {
           <div ref={overviewTrackRef} className="overview-carousel flex snap-x snap-mandatory gap-0 overflow-x-auto scrollbar-hide" onScroll={e=>{const el=e.currentTarget;setOverviewIndex(Math.round(el.scrollLeft/Math.max(1,el.clientWidth)))}}>
             <article className="overview-slide min-w-full snap-start overflow-hidden rounded-3xl border border-neutral-800 bg-neutral-900/80">
               <button onClick={()=>setSummaryExpanded(v=>!v)} className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left"><div><div className="flex items-center gap-2 text-sm font-semibold"><Activity size={17} className="monthly-overview-icon text-violet-300"/> Monthly overview</div><div className="mt-0.5 pl-6 text-[10px] text-neutral-500">{monthLabel(previousBudgetMonth)} – {monthLabel(budgetMonth)}</div></div><ChevronDown className={`shrink-0 text-neutral-500 transition-transform ${summaryExpanded?'rotate-180':''}`} size={20}/></button>
-              {summaryExpanded&&<div className="px-2.5 pb-2"><div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.45fr)] items-end gap-2"><div><div className="text-[11px] leading-tight text-neutral-500 whitespace-nowrap">Unpaid dues</div><div className="mt-0.5 text-lg font-bold leading-tight tracking-tight tabular-nums">{dashboardMoney(previousDues)}</div></div><div className="text-right"><div className="text-[11px] leading-tight text-neutral-500 whitespace-nowrap">Billed / Budget</div><div className="mt-0.5 text-lg font-bold leading-tight tracking-tight tabular-nums">{dashboardMoney(currentSpend)} <span className="text-neutral-500">/</span> <span className="text-neutral-300">{budgetMinor>0?dashboardMoney(budgetMinor):'Not set'}</span></div></div></div>
-                {budgetMinor>0||currentSpend>0?<><div className="mt-1.5 flex h-1.5 w-full overflow-hidden rounded-full bg-neutral-700"><div style={{width:`${fillBudgetPct}%`,background:'#22c55e',transition:'width .25s ease'}}/><div style={{width:`${excessPct}%`,background:'#ef4444',transition:'width .25s ease'}}/></div><div className="mt-1 flex items-center justify-between gap-2 text-[10px] leading-tight"><span className={`budget-usage-status ${currentSpend>budgetMinor?'is-over font-semibold text-red-300':'is-under font-semibold text-emerald-300'}`}>{budgetMinor>0?`${budgetPct.toFixed(1)}% used`:(currentSpend>0?'No budget set · spending exceeds budget':'0% of budget used')}</span><span className="text-right text-neutral-400">{currentSpend>budgetMinor?`${dashboardMoney(currentSpend-budgetMinor)} over`:`${dashboardMoney(Math.max(0,budgetMinor-currentSpend))} remaining`}</span></div></>:<button onClick={()=>{goTab('settings');setTimeout(()=>document.getElementById('budget-setting')?.scrollIntoView({behavior:'smooth',block:'center'}),50)}} className="mt-2 flex w-full items-center justify-between rounded-lg border border-dashed border-neutral-700 px-2 py-1.5 text-left"><span className="text-sm text-neutral-400">Set a budget for active billing cycles</span><ChevronRight size={17} className="text-violet-300"/></button>}
-                <div className="mt-1.5 grid grid-cols-2 gap-1.5"><div className="flex min-w-0 items-center justify-between gap-1 rounded-md bg-neutral-800/60 px-2 py-1"><span className="min-w-0 truncate text-[10px] leading-tight text-neutral-400">Next month</span><span className="shrink-0 text-xs font-semibold tabular-nums">{dashboardMoney(nextBudgetSpend)}</span></div><div className="flex min-w-0 items-center justify-between gap-1 rounded-md bg-neutral-800/60 px-2 py-1"><span className="min-w-0 truncate text-[10px] leading-tight text-neutral-400">Calendar spent</span><span className="shrink-0 text-xs font-semibold tabular-nums">{dashboardMoney(calendarMonthSpend)}</span></div></div>
+              {summaryExpanded&&<div className="px-2.5 pb-2"><div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.45fr)] items-end gap-2"><div><div className="text-[11px] leading-tight text-neutral-500 whitespace-nowrap">Unpaid dues</div><div className="mt-0.5 text-lg font-bold leading-tight tracking-tight tabular-nums">{dashboardMoney(previousDues)}</div></div><div className="text-right"><div className="text-[11px] leading-tight text-neutral-500 whitespace-nowrap">Upcoming / Budget</div><div className="mt-0.5 text-lg font-bold leading-tight tracking-tight tabular-nums">{dashboardMoney(upcomingBillsMinor)} <span className="text-neutral-500">/</span> <span className="text-neutral-300">{budgetMinor>0?dashboardMoney(budgetMinor):'Not set'}</span></div></div></div>
+                {budgetMinor>0||upcomingBillsMinor>0?<><div className="mt-1.5 flex h-1.5 w-full overflow-hidden rounded-full bg-neutral-700"><div style={{width:`${upcomingFillBudgetPct}%`,background:'#22c55e',transition:'width .25s ease'}}/><div style={{width:`${upcomingExcessPct}%`,background:'#ef4444',transition:'width .25s ease'}}/></div><div className="mt-1 flex items-center justify-between gap-2 text-[10px] leading-tight"><span className={`budget-usage-status ${upcomingBillsMinor>budgetMinor?'is-over font-semibold text-red-300':'is-under font-semibold text-emerald-300'}`}>{budgetMinor>0?`${upcomingBudgetPct.toFixed(1)}% used`:(upcomingBillsMinor>0?'No budget set · spending exceeds budget':'0% of budget used')}</span><span className="text-right text-neutral-400">{upcomingBillsMinor>budgetMinor?`${dashboardMoney(upcomingBillsMinor-budgetMinor)} over`:`${dashboardMoney(Math.max(0,budgetMinor-upcomingBillsMinor))} remaining`}</span></div></>:<button onClick={()=>{goTab('settings');setTimeout(()=>document.getElementById('budget-setting')?.scrollIntoView({behavior:'smooth',block:'center'}),50)}} className="mt-2 flex w-full items-center justify-between rounded-lg border border-dashed border-neutral-700 px-2 py-1.5 text-left"><span className="text-sm text-neutral-400">Set a budget for active billing cycles</span><ChevronRight size={17} className="text-violet-300"/></button>}
+                <div className="mt-1.5 grid grid-cols-2 gap-1.5"><div className="flex min-w-0 items-center justify-between gap-1 rounded-md bg-neutral-800/60 px-2 py-1"><span className="min-w-0 truncate text-[10px] leading-tight text-neutral-400">Next month</span><span className="shrink-0 text-xs font-semibold tabular-nums">{dashboardMoney(nextBudgetSpend)}</span></div><div className="flex min-w-0 items-center justify-between gap-1 rounded-md bg-neutral-800/60 px-2 py-1"><span className="min-w-0 truncate text-[10px] leading-tight text-neutral-400">Calendar spent</span><span className="shrink-0 text-xs font-semibold tabular-nums">{dashboardMoney(previousCalendarMonthSpend)}</span></div></div>
               </div>}
             </article>
             <article className="overview-slide min-w-full snap-start overflow-hidden rounded-3xl border border-neutral-800 bg-neutral-900/80">
               <button onClick={()=>setSummaryExpanded(v=>!v)} className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left"><div><div className="flex items-center gap-2 text-sm font-semibold"><Activity size={17} className="monthly-overview-icon text-violet-300"/> Monthly overview</div><div className="mt-0.5 pl-6 text-[10px] text-neutral-500">{monthLabel(budgetMonth)} – {monthLabel(nextBudgetMonth)}</div></div><ChevronDown className={`shrink-0 text-neutral-500 transition-transform ${summaryExpanded?'rotate-180':''}`} size={20}/></button>
-              {summaryExpanded&&<div className="px-2.5 pb-2"><div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.45fr)] items-end gap-2"><div><div className="text-[11px] leading-tight text-neutral-500 whitespace-nowrap">Unpaid dues</div><div className="mt-0.5 text-lg font-bold leading-tight tracking-tight tabular-nums">{dashboardMoney(nextMonthUnpaid)}</div></div><div className="text-right"><div className="text-[11px] leading-tight text-neutral-500 whitespace-nowrap">Spent / Budget</div><div className="mt-0.5 text-lg font-bold leading-tight tracking-tight tabular-nums">{dashboardMoney(nextBudgetSpend)} <span className="text-neutral-500">/</span> <span className="text-neutral-300">{budgetMinor>0?dashboardMoney(budgetMinor):'Not set'}</span></div></div></div>
+              {summaryExpanded&&<div className="px-2.5 pb-2"><div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.45fr)] items-end gap-2"><div><div className="text-[11px] leading-tight text-neutral-500 whitespace-nowrap">Unpaid dues</div>{outstandingDisplayMode==='both'?<div className="mt-1 space-y-1 text-[11px] leading-tight"><div className="flex items-center justify-between gap-2"><span className="text-neutral-400">Previous months</span><span className="font-semibold tabular-nums">{dashboardMoney(priorOutstanding)}</span></div><div className="flex items-center justify-between gap-2"><span className="text-neutral-400">This month</span><span className="font-semibold tabular-nums">{dashboardMoney(monthlyOutstanding)}</span></div></div>:<div className="mt-0.5 text-lg font-bold leading-tight tracking-tight tabular-nums">{dashboardMoney(outstandingDisplayMode==='monthly'?monthlyOutstanding:historicalOutstanding)}</div>}</div><div className="text-right"><div className="text-[11px] leading-tight text-neutral-500 whitespace-nowrap">Spent / Budget</div><div className="mt-0.5 text-lg font-bold leading-tight tracking-tight tabular-nums">{dashboardMoney(nextBudgetSpend)} <span className="text-neutral-500">/</span> <span className="text-neutral-300">{budgetMinor>0?dashboardMoney(budgetMinor):'Not set'}</span></div></div></div>
                 {budgetMinor>0||nextBudgetSpend>0?<><div className="mt-1.5 flex h-1.5 w-full overflow-hidden rounded-full bg-neutral-700"><div style={{width:`${nextFillBudgetPct}%`,background:'#22c55e',transition:'width .25s ease'}}/><div style={{width:`${nextExcessPct}%`,background:'#ef4444',transition:'width .25s ease'}}/></div><div className="mt-1 flex items-center justify-between gap-2 text-[10px] leading-tight"><span className={`budget-usage-status ${nextBudgetSpend>budgetMinor?'is-over font-semibold text-red-300':'is-under font-semibold text-emerald-300'}`}>{budgetMinor>0?`${nextBudgetPct.toFixed(1)}% used`:(nextBudgetSpend>0?'No budget set · spending exceeds budget':'0% of budget used')}</span><span className="text-right text-neutral-400">{nextBudgetSpend>budgetMinor?`${dashboardMoney(nextBudgetSpend-budgetMinor)} over`:`${dashboardMoney(Math.max(0,budgetMinor-nextBudgetSpend))} remaining`}</span></div></>:<button onClick={()=>{goTab('settings');setTimeout(()=>document.getElementById('budget-setting')?.scrollIntoView({behavior:'smooth',block:'center'}),50)}} className="mt-2 flex w-full items-center justify-between rounded-lg border border-dashed border-neutral-700 px-2 py-1.5 text-left"><span className="text-sm text-neutral-400">Set a budget for active billing cycles</span><ChevronRight size={17} className="text-violet-300"/></button>}
-                <div className="mt-1.5 grid grid-cols-2 gap-1.5"><div className="flex min-w-0 items-center justify-between gap-1 rounded-md bg-neutral-800/60 px-2 py-1"><span className="min-w-0 truncate text-[10px] leading-tight text-neutral-400">Next month</span><span className="shrink-0 text-xs font-semibold tabular-nums">{dashboardMoney(followingBudgetSpend)}</span></div><div className="flex min-w-0 items-center justify-between gap-1 rounded-md bg-neutral-800/60 px-2 py-1"><span className="min-w-0 truncate text-[10px] leading-tight text-neutral-400">Calendar spent</span><span className="shrink-0 text-xs font-semibold tabular-nums">{dashboardMoney(calendarMonthSpend)}</span></div></div>
+                <div className="mt-1.5 grid grid-cols-2 gap-1.5"><div className="flex min-w-0 items-center justify-between gap-1 rounded-md bg-neutral-800/60 px-2 py-1"><span className="min-w-0 truncate text-[10px] leading-tight text-neutral-400">Next month</span><span className="shrink-0 text-xs font-semibold tabular-nums">{dashboardMoney(followingBudgetSpend)}</span></div><div className="flex min-w-0 items-center justify-between gap-1 rounded-md bg-neutral-800/60 px-2 py-1"><span className="min-w-0 truncate text-[10px] leading-tight text-neutral-400">Calendar spent</span><span className="shrink-0 text-xs font-semibold tabular-nums">{dashboardMoney(budgetCalendarMonthSpend)}</span></div></div>
               </div>}
             </article>
           </div>
@@ -219,9 +251,12 @@ export default function DashboardView(props: Props) {
 
         <section className="dashboard-activity-card overflow-hidden rounded-2xl border border-neutral-800 bg-neutral-900/80 p-1.5">
           <div className="dashboard-activity-tabs" role="group" aria-label="Dashboard activity tabs">
-            <div className="grid grid-cols-2 gap-1" role="tablist" aria-label="Dashboard activity">
+            <div className="grid grid-cols-3 gap-1" role="tablist" aria-label="Dashboard activity">
             <button type="button" role="tab" aria-selected={activityTab==='dues'} onClick={()=>setActivityTab('dues')} className={`flex min-w-0 items-center justify-between gap-1.5 rounded-xl border-0 px-2.5 py-2 text-left transition-colors ${activityTab==='dues'?'bg-red-600 text-white dashboard-dues-tab':'dashboard-dues-tab hover:bg-red-500/5'}`}>
               <span className="truncate text-xs font-semibold">Dues Bill</span><span className="shrink-0 text-xs font-bold tabular-nums">{dashboardMoney(totalDuesMinor)}</span>
+            </button>
+            <button type="button" role="tab" aria-selected={activityTab==='upcoming'} onClick={()=>setActivityTab('upcoming')} className={`flex min-w-0 items-center justify-between gap-1 rounded-xl border-0 px-2 py-2 text-left transition-colors ${activityTab==='upcoming'?'bg-blue-600 text-white':'text-blue-400 hover:bg-blue-500/5'}`}>
+              <span className="truncate text-xs font-semibold">Upcoming Bills</span><span className="shrink-0 text-xs font-bold tabular-nums">{dashboardMoney(upcomingBills.reduce((sum: number,item: any)=>sum+item.amountMinor,0))}</span>
             </button>
             <button type="button" role="tab" aria-selected={activityTab==='recent'} onClick={()=>setActivityTab('recent')} className={`flex min-w-0 items-center justify-between gap-1.5 rounded-xl border-0 px-2.5 py-2 text-left transition-colors ${activityTab==='recent'?'bg-emerald-600 text-white dashboard-recent-tab':'dashboard-recent-tab hover:bg-emerald-500/5'}`}>
               <span className="truncate text-xs font-semibold">Recent Spent</span><span className="shrink-0 text-xs font-bold tabular-nums">{dashboardMoney(recentSpentMinor)}</span>
@@ -251,10 +286,21 @@ export default function DashboardView(props: Props) {
                   </div>
                 }
               </>
-            )  : recentTransactions.length===0 ? <Empty title="No transactions yet" detail="Add your first expense using the + button."/> :
+            ) : activityTab==='upcoming' ? (upcomingBills.length===0 ? <Empty title="No upcoming bills" detail="Generated bills show their remaining payable balance; pending bills show current-cycle expenses. Only cycles delivered this month are included."/> :
+              <div className="dashboard-activity-list max-h-[340px] overflow-y-auto overscroll-contain">
+                {upcomingBills.map((item: any)=>{
+                  const remainingStatus = item.source === 'generated'
+                    ? statementDueStatus(item.dueDate)
+                    : cycleEndStatus(item.cycleEnd);
+                  return <button key={`${item.card.id}-${item.cycleStart}-${item.cycleEnd}`} type="button" onClick={()=>onViewCardDetails(item.card)} className="flex w-full min-w-0 items-center justify-between gap-3 border-b border-neutral-800/80 px-2.5 py-1.5 text-left last:border-b-0 transition-colors hover:bg-neutral-800/50 active:bg-neutral-800/70">
+                    <span className="min-w-0 flex-1"><span className="block truncate text-[13px] font-medium leading-tight">{item.card.name}</span><span className={`mt-0.5 block text-[10px] leading-tight font-medium ${item.source === 'generated' ? 'text-red-500' : 'text-green-500'}`}>{item.source === 'generated' ? 'Bill delivered on' : 'Bill deliver on'} {formatDateOnly(String(item.deliveryDate), 'DD MMM YYYY')}</span></span>
+                    <span className="shrink-0 text-right"><span className="block text-[13px] font-semibold leading-tight tabular-nums">{dashboardMoney(item.amountMinor)}</span>{remainingStatus&&<span className={`mt-0.5 block text-[10px] leading-tight font-medium ${remainingStatus.color}`}>{remainingStatus.label}</span>}</span>
+                  </button>;
+                })}
+              </div>) : recentTransactions.length===0 ? <Empty title="No transactions yet" detail="Add your first expense using the + button."/> :
               <div className="dashboard-activity-list max-h-[340px] overflow-y-auto overscroll-contain">{recentTransactions.map((t: any,index: number)=><TxnRow key={t.id} txn={t} stripeIndex={index} card={cards.find(c=>c.id===t.card_id)} to={`/transactions/${t.id}`} onNavigate={()=>setActiveCard(cards.find(c=>c.id===t.card_id)||null)} onCopyTxn={onCopyTxn} onDeleteTxn={onDeleteTxn} onEditTxn={onEditTxn} onViewTxn={onViewTxn}/>)}</div>}
           </div>
-          <div className="mt-2 flex justify-center border-t border-neutral-800 px-2 pb-1.5 pt-2.5"><button onClick={()=>goTab(activityTab==='dues'?'card':'transactions')} className="dashboard-view-all text-xs font-semibold text-violet-300">View all</button></div>
+          <div className="mt-2 flex justify-center border-t border-neutral-800 px-2 pb-1.5 pt-2.5"><button onClick={()=>goTab(activityTab==='recent'?'transactions':'card')} className="dashboard-view-all text-xs font-semibold text-violet-300">View all</button></div>
         </section>
       </>
   );

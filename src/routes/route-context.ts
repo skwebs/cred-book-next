@@ -36,7 +36,7 @@ export type RouteTransaction = {
   has_attachment?: number;
 };
 export type RoutePayment = { id: number; amount_minor?: number; card_name?: string; paid_at?: string; reference?: string; allocated_minor?: number; unallocated_minor?: number; notes?: string };
-export type RouteCard = { id: number; name: string; bank_name: string; last4: string; active: number; credit_limit_minor?: number | null; current_minor?: number; dues_minor?: number; dues_display_minor?: number; dues_status?: 'overdue'|'due'|'partially_paid'|'fully_paid'|'no_dues'; dues_status_days?: number; billing_day?: number; due_days?: number };
+export type RouteCard = { id: number; name: string; bank_name: string; last4: string; active: number; credit_limit_minor?: number | null; current_minor?: number; dues_minor?: number; dues_display_minor?: number; dues_status?: 'overdue'|'due'|'partially_paid'|'fully_paid'|'no_dues'; dues_status_days?: number; fully_paid_at?: string | null; current_cycle_statement_generated?: boolean; billing_day?: number; due_days?: number };
 
 export type AppRouteContext = {
   pages: RoutePageContent;

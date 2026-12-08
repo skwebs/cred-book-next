@@ -2305,3 +2305,139 @@ html[data-theme="light"] .app-loading{color-scheme:light;}
 @media (max-width: 350px) {
   :root { --card-detail-toolbar-height: 3.75rem; }
 }
+
+/* Adaptive selection dialogs: consume the available viewport before scrolling.
+   Header/search stay fixed; only the options region becomes scrollable when its
+   content is taller than the remaining space. */
+.sheet-adaptive-picker {
+  display: flex;
+  flex-direction: column;
+  height: min(90dvh, 850px);
+  max-height: min(90dvh, 850px);
+  min-height: 0;
+  overflow: hidden !important;
+}
+.sheet-adaptive-picker > div:first-child {
+  position: relative;
+  flex: 0 0 auto;
+}
+.sheet-adaptive-picker-content {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.picker-dialog-content {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  gap: .75rem;
+}
+.picker-dialog-content > input {
+  flex: 0 0 auto;
+}
+.picker-option-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none !important;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+@media (max-width: 639px) {
+  .sheet-adaptive-picker {
+    width: 100%;
+    height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    max-height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    margin: 0 auto !important;
+    border-radius: 1.5rem !important;
+    padding-bottom: calc(.5rem + env(safe-area-inset-bottom));
+  }
+}
+
+/* Content-sized adaptive pickers (#27-1 and #27-3).
+   Keep the dialog only as tall as its actual content. The options list gets a
+   viewport-derived MAX height, never a flex-grown height, so short lists do
+   not leave artificial blank space or scroll unnecessarily. */
+.sheet.sheet-adaptive-picker {
+  box-sizing: border-box;
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  width: 100%;
+  height: fit-content !important;
+  min-height: 0;
+  max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 2rem);
+  overflow: hidden;
+  padding-bottom: 0;
+}
+.sheet.sheet-adaptive-picker > div:first-child {
+  position: relative;
+  flex: 0 0 auto;
+}
+.sheet.sheet-adaptive-picker > .sheet-adaptive-picker-content {
+  display: block;
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 7rem);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.sheet-adaptive-picker .picker-dialog-content {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  gap: .75rem;
+}
+.sheet-adaptive-picker .picker-dialog-content > input {
+  flex: 0 0 auto;
+}
+.sheet-adaptive-picker .picker-option-list {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 17rem);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.sheet-adaptive-picker > .sheet-adaptive-picker-content > .picker-option-list {
+  max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 9rem);
+}
+@media (min-width: 700px) {
+  .sheet.sheet-adaptive-picker {
+    width: min(100%, 32rem);
+    max-height: min(90dvh, 850px);
+  }
+  .sheet.sheet-adaptive-picker > .sheet-adaptive-picker-content {
+    max-height: min(calc(90dvh - 7rem), 760px);
+  }
+  .sheet-adaptive-picker .picker-dialog-content .picker-option-list {
+    max-height: min(calc(90dvh - 17rem), 650px);
+  }
+  .sheet-adaptive-picker > .sheet-adaptive-picker-content > .picker-option-list {
+    max-height: min(calc(90dvh - 9rem), 740px);
+  }
+}
+
+/* Credit-card list: preserve the dark palette while giving light mode
+   stronger surface, text and status contrast. */
+.card-list-shell{border-width:1.5px}
+.card-list-border-due{border-color:rgba(239,68,68,.6)}
+.card-list-border-paid{border-color:rgba(16,185,129,.6)}
+:root[data-theme="light"] .card-list-shell{background:#fff!important;box-shadow:0 1px 2px rgba(15,23,42,.06)}
+:root[data-theme="light"] .card-list-border-due{border-color:#dc2626!important}
+:root[data-theme="light"] .card-list-border-paid{border-color:#059669!important}
+:root[data-theme="light"] .card-list-amount-panel,
+:root[data-theme="light"] .card-list-cycle-panel{background:#e9eff7!important;border:1px solid #d8e1ed}
+:root[data-theme="light"] .card-list-shell .text-neutral-500{color:#475569!important}
+:root[data-theme="light"] .card-list-shell .text-neutral-400{color:#475569!important}
+:root[data-theme="light"] .card-list-shell .text-red-400{color:#b91c1c!important}
+:root[data-theme="light"] .card-list-shell .text-amber-400{color:#a16207!important}
+:root[data-theme="light"] .card-list-shell .text-emerald-400{color:#047857!important}
+:root[data-theme="light"] .card-list-icon{background:#ede9fe!important;color:#6d28d9!important}

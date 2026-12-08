@@ -10,7 +10,7 @@ types.setTypeParser(1114, value => value.replace('T',' '));
 import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand, HeadBucketCommand } from '@aws-sdk/client-s3';
 import Busboy from 'busboy';
 import bcrypt from 'bcryptjs';
-import { cycleFor, datesForStoredCycle, calculateStatementTotals } from './billing.js';
+import { cycleFor, datesForStoredCycle, calculateOutstandingBreakdown } from './billing.js';
 
 const COOKIE = 'ccm_session';
 const SESSION_SECONDS = 60 * 60 * 24;
@@ -104,7 +104,7 @@ async function rows(q: string,params: any[] = []){
   if (/^\s*SELECT\b/i.test(q)) return readRows(q, params, 1);
   return (await db().query(q,params)).rows;
 }
-async function statementRows(cardId: number | null = null){const params=cardId?[cardId]:[];const where=cardId?'WHERE s.card_id=$1':'';return rows(`SELECT s.*,c.name card_name,c.bank_name,COALESCE((SELECT SUM(pa.amount_minor) FROM payment_allocations pa WHERE pa.statement_id=s.id),0)::bigint paid_minor FROM statements s JOIN credit_cards c ON c.id=s.card_id ${where} ORDER BY s.cycle_end DESC`,params).then(rs=>rs.map(r=>{const bill= r.confirmed_at&&r.bank_amount_minor!==null?minor(r.bank_amount_minor):minor(r.amount_minor);const paid=minor(r.paid_minor);const due=Math.max(0,bill-paid);return {...r,amount_minor:minor(r.amount_minor),bank_amount_minor:r.bank_amount_minor===null?null:minor(r.bank_amount_minor),bill_amount_minor:bill,paid_minor:paid,outstanding_minor:due,status:due===0?'paid':paid>0?'partial':'unpaid',is_locked:r.is_locked?1:0};}));}
+async function statementRows(cardId: number | null = null){const params=cardId?[cardId]:[];const where=cardId?'WHERE s.card_id=$1':'';return rows(`SELECT s.*,c.name card_name,c.bank_name,COALESCE((SELECT SUM(pa.amount_minor) FROM payment_allocations pa WHERE pa.statement_id=s.id),0)::bigint paid_minor,(SELECT MAX(bp.paid_at)::text FROM payment_allocations pa JOIN bill_payments bp ON bp.id=pa.payment_id WHERE pa.statement_id=s.id AND bp.deleted_at IS NULL) fully_paid_at FROM statements s JOIN credit_cards c ON c.id=s.card_id ${where} ORDER BY s.cycle_end DESC`,params).then(rs=>rs.map(r=>{const bill= r.confirmed_at&&r.bank_amount_minor!==null?minor(r.bank_amount_minor):minor(r.amount_minor);const paid=minor(r.paid_minor);const due=Math.max(0,bill-paid);return {...r,amount_minor:minor(r.amount_minor),bank_amount_minor:r.bank_amount_minor===null?null:minor(r.bank_amount_minor),bill_amount_minor:bill,paid_minor:paid,outstanding_minor:due,status:due===0?'paid':paid>0?'partial':'unpaid',is_locked:r.is_locked?1:0};}));}
 async function allocatePayment(paymentId,cardId,amount,paidAt,client: InstanceType<typeof Pool> | PoolClient = db()){
   let left=amount;
   const paidDate=String(paidAt).slice(0,10);
@@ -139,7 +139,7 @@ async function ensureStatements(cardId: number | null = null){const cards=await 
     // allocations after repairing dates so payments are attached to the same
     // generated statements used by monthly billed/outstanding calculations.
     if(changed)await rebalanceCardPayments(Number(c.id));}await ensurePaymentAllocationPolicy();}
-async function settingMap(){const rs=await rows("SELECT setting_key,setting_value FROM app_settings WHERE setting_key IN ('monthly_budget_minor','categories_json','outstanding_display_mode','payment_allocation_policy')");const m=Object.fromEntries(rs.map(r=>[r.setting_key,r.setting_value]));let categories;try{categories=JSON.parse(m.categories_json||'[]')}catch{categories=[]}if(!Array.isArray(categories)||!categories.length)categories=defaultCategories;return {monthly_budget_minor:Number(m.monthly_budget_minor||0),categories,outstanding_display_mode:['monthly','historical','both'].includes(m.outstanding_display_mode)?m.outstanding_display_mode:'both',payment_allocation_policy:m.payment_allocation_policy==='all_fifo'?'all_fifo':'generated_by_payment_date'};}
+async function settingMap(){const rs=await rows("SELECT setting_key,setting_value FROM app_settings WHERE setting_key IN ('monthly_budget_minor','categories_json','outstanding_display_mode','payment_allocation_policy','default_transaction_card_id','default_transaction_payment_method','default_transaction_upi_app_id')");const m=Object.fromEntries(rs.map(r=>[r.setting_key,r.setting_value]));let categories;try{categories=JSON.parse(m.categories_json||'[]')}catch{categories=[]}if(!Array.isArray(categories)||!categories.length)categories=defaultCategories;const txnCardId=Number(m.default_transaction_card_id)||null;const requestedCardIds=[txnCardId].filter((id):id is number=>id!==null);const activeCardRows=requestedCardIds.length?await rows('SELECT id FROM credit_cards WHERE active=TRUE AND id=ANY($1::bigint[])',[requestedCardIds]):[];const activeCardIds=new Set(activeCardRows.map((card:any)=>Number(card.id)));const requestedAppId=Number(m.default_transaction_upi_app_id)||null;const activeApp=requestedAppId?(await rows('SELECT id FROM upi_apps WHERE id=$1 AND active=TRUE',[requestedAppId]))[0]:null;return {monthly_budget_minor:Number(m.monthly_budget_minor||0),categories,outstanding_display_mode:['monthly','historical','both'].includes(m.outstanding_display_mode)?m.outstanding_display_mode:'both',payment_allocation_policy:m.payment_allocation_policy==='all_fifo'?'all_fifo':'generated_by_payment_date',default_transaction_card_id:txnCardId!==null&&activeCardIds.has(txnCardId)?txnCardId:null,default_transaction_payment_method:['upi','online','swipe'].includes(m.default_transaction_payment_method)?m.default_transaction_payment_method:null,default_transaction_upi_app_id:activeApp?requestedAppId:null};}
 async function txnRows(where: string = '',params: any[] = [],limit: number | null = null){const sql=`SELECT t.id,t.card_id,c.name card_name,t.particular,t.category,t.tags,t.amount_minor,t.txn_at,t.settlement_date,t.payment_method,t.upi_app_id,t.upi_app_name,t.notes,CASE WHEN t.attachment_key<>'' THEN 1 ELSE 0 END has_attachment FROM transactions t JOIN credit_cards c ON c.id=t.card_id ${where} ORDER BY t.txn_at DESC,t.id DESC ${limit?'LIMIT '+limit:''}`;return rows(sql,params);}
 async function dashboard(){
   await ensureStatements();
@@ -154,7 +154,7 @@ async function dashboard(){
   const nextMonthStart=`${nextBudgetMonth}-01`;
   const cards=(await rows('SELECT * FROM credit_cards ORDER BY active DESC,name')).map(c=>({...c,active:c.active?1:0}));
   const active=cards.filter(c=>c.active);
-  const cardById=new Map(active.map(c=>[Number(c.id),c]));
+  const cardById=new Map<number, any>(active.map(c=>[Number(c.id),c] as const));
   const sts=await statementRows();
   const activeCards=[];
   for(const c of active){
@@ -165,6 +165,12 @@ async function dashboard(){
     const openStatements=cardStatements.filter(s=>minor(s.outstanding_minor)>0)
       .sort((a,b)=>String(a.due_date).slice(0,10).localeCompare(String(b.due_date).slice(0,10)));
     const latestStatement=cardStatements[0];
+    // A statement delivered on the active cycle's start date is the generated bill for this cycle.
+    const currentCycleStatement=cardStatements.find(s=>String(s.statement_date).slice(0,10)===cy.start);
+    // Use the latest fully-paid statement that has a real allocated payment date.
+    // A newer zero-value/no-payment statement must not hide the actual paid date.
+    const fullyPaidStatement=cardStatements.find(s=>minor(s.bill_amount_minor??s.amount_minor)>0&&minor(s.outstanding_minor)===0&&s.fully_paid_at);
+    const fullyPaidAt=fullyPaidStatement?.fully_paid_at??null;
     let duesStatus='no_dues';
     let duesStatusDays=0;
     if(openStatements.length){
@@ -181,19 +187,20 @@ async function dashboard(){
         duesStatus='due';
         duesStatusDays=difference;
       }
-    }else if(latestStatement){
+    }else if(latestStatement&&minor(latestStatement.bill_amount_minor??latestStatement.amount_minor)>0&&minor(latestStatement.outstanding_minor)===0){
       duesStatus='fully_paid';
     }
     const duesDisplay=dues>0?dues:latestStatement?minor(latestStatement.bill_amount_minor??latestStatement.amount_minor):0;
-    activeCards.push({...c,current_minor:cur,dues_minor:dues,dues_display_minor:duesDisplay,dues_status:duesStatus,dues_status_days:duesStatusDays,cycle_start:cy.start,cycle_end:cy.end});
+    activeCards.push({...c,current_minor:cur,dues_minor:dues,dues_display_minor:duesDisplay,dues_status:duesStatus,dues_status_days:duesStatusDays,fully_paid_at:fullyPaidAt,current_cycle_statement_generated:Boolean(currentCycleStatement),cycle_start:cy.start,cycle_end:cy.end});
   }
   // X is the full face value of every statement generated in the selected month,
   // including statements whose due date falls in the following month.
   // Y is the outstanding balance of every generated statement; allocations
   // reduce it and unpaid balances carry forward until paid.
   // Z is spending in cycles that started in the selected month; payments never reduce Z.
-  const statementTotals=calculateStatementTotals(sts,budgetMonth,today);
   const settings=await settingMap();
+  // Budget spending retains its per-card statement/due-date attribution.
+  // Outstanding bills use the effective statement delivery date exclusively.
   const attributedStatements=sts.filter(statement=>{
     const card=cardById.get(Number(statement.card_id));
     if(!card||String(statement.statement_date).slice(0,10)>today)return false;
@@ -201,9 +208,9 @@ async function dashboard(){
     return attributionDate.slice(0,7)===budgetMonth;
   });
   const previousBilledExpenses=attributedStatements.reduce((sum,statement)=>sum+minor(statement.bill_amount_minor??statement.amount_minor),0);
-  const monthlyOutstanding=attributedStatements.reduce((sum,statement)=>sum+minor(statement.outstanding_minor),0);
-  const previousUnpaid=statementTotals.outstandingMinor;
-  const displayedUnpaid=settings.outstanding_display_mode==='monthly'?monthlyOutstanding:previousUnpaid;
+  const reportableStatements=sts.filter(statement=>cardById.has(Number(statement.card_id)));
+  const currentOutstanding=calculateOutstandingBreakdown(reportableStatements,budgetMonth,today);
+  const previousOutstanding=calculateOutstandingBreakdown(reportableStatements,previousBudgetMonth,today);
   let currentCycleExpenses=0;
 
   // Forecast the next month's expected bill using each card's own attribution mode.
@@ -224,9 +231,13 @@ async function dashboard(){
   return {
     cards:activeCards,
     previous_billed_minor:previousBilledExpenses,
-    previous_dues_minor:displayedUnpaid,
-    monthly_outstanding_minor:monthlyOutstanding,
-    historical_outstanding_minor:previousUnpaid,
+    // First overview: only statements generated in the completed month.
+    previous_dues_minor:previousOutstanding.monthlyOutstandingMinor,
+    previous_month_outstanding_minor:previousOutstanding.monthlyOutstandingMinor,
+    // Second overview: selected-month balance and older unpaid carry-forward.
+    monthly_outstanding_minor:currentOutstanding.monthlyOutstandingMinor,
+    prior_outstanding_minor:currentOutstanding.priorOutstandingMinor,
+    historical_outstanding_minor:currentOutstanding.historicalOutstandingMinor,
     outstanding_display_mode:settings.outstanding_display_mode,
     current_expenses_minor:previousBilledExpenses,
     budget_month:budgetMonth,
@@ -382,6 +393,9 @@ export default async function handler(req: any, res: any){
     if(action==='dashboard'&&method==='GET')return json(res,200,await dashboard());
     if(action==='settings'&&method==='GET')return json(res,200,{settings:await settingMap()});
     if(action==='settings'&&method==='POST'){const b=await body(req);if('monthly_budget_minor'in b){const v=asInt(b.monthly_budget_minor,'Budget amount');await db().query("INSERT INTO app_settings(setting_key,setting_value) VALUES('monthly_budget_minor',$1) ON CONFLICT(setting_key) DO UPDATE SET setting_value=EXCLUDED.setting_value,updated_at=CURRENT_TIMESTAMP",[String(v)]);}if('categories'in b){if(!Array.isArray(b.categories)||!b.categories.length||b.categories.length>100)fail(400,'At least one category is required.');const cats=b.categories.map(x=>String(x).trim());if(cats.some(x=>!x||x.length>50)||new Set(cats.map(x=>x.toLowerCase())).size!==cats.length)fail(400,'Category names must be unique and 1–50 characters.');await db().query("INSERT INTO app_settings(setting_key,setting_value) VALUES('categories_json',$1) ON CONFLICT(setting_key) DO UPDATE SET setting_value=EXCLUDED.setting_value,updated_at=CURRENT_TIMESTAMP",[JSON.stringify(cats)]);}
+      for(const [field,key] of [['default_transaction_card_id','default_transaction_card_id']] as const){if(field in b){const raw=b[field];let value='';if(raw!==null&&raw!==''){const id=asInt(raw,'Default card ID',1);const card=(await rows('SELECT id FROM credit_cards WHERE id=$1 AND active=TRUE',[id]))[0];if(!card)fail(400,'Default card must be an active credit card.');value=String(id);}await db().query('INSERT INTO app_settings(setting_key,setting_value) VALUES($1,$2) ON CONFLICT(setting_key) DO UPDATE SET setting_value=EXCLUDED.setting_value,updated_at=CURRENT_TIMESTAMP',[key,value]);}}
+      if('default_transaction_upi_app_id' in b){const raw=b.default_transaction_upi_app_id;let value='';if(raw!==null&&raw!==''){const id=asInt(raw,'Default UPI app ID',1);const app=(await rows('SELECT id FROM upi_apps WHERE id=$1 AND active=TRUE',[id]))[0];if(!app)fail(400,'Default UPI app must be active.');value=String(id);}await db().query("INSERT INTO app_settings(setting_key,setting_value) VALUES('default_transaction_upi_app_id',$1) ON CONFLICT(setting_key) DO UPDATE SET setting_value=EXCLUDED.setting_value,updated_at=CURRENT_TIMESTAMP",[value]);}
+      if('default_transaction_payment_method' in b){const raw=b.default_transaction_payment_method;const method=raw===null||raw===''?'':String(raw);if(method&&!['upi','online','swipe'].includes(method))fail(400,'Invalid default transaction payment method.');await db().query("INSERT INTO app_settings(setting_key,setting_value) VALUES('default_transaction_payment_method',$1) ON CONFLICT(setting_key) DO UPDATE SET setting_value=EXCLUDED.setting_value,updated_at=CURRENT_TIMESTAMP",[method]);}
       if('outstanding_display_mode' in b){const mode=String(b.outstanding_display_mode);if(!['monthly','historical','both'].includes(mode))fail(400,'Invalid outstanding display mode.');await db().query("INSERT INTO app_settings(setting_key,setting_value) VALUES('outstanding_display_mode',$1) ON CONFLICT(setting_key) DO UPDATE SET setting_value=EXCLUDED.setting_value,updated_at=CURRENT_TIMESTAMP",[mode]);}
       if('payment_allocation_policy' in b){const policy=String(b.payment_allocation_policy);if(!['all_fifo','generated_by_payment_date'].includes(policy))fail(400,'Invalid payment allocation policy.');const client=await db().connect();try{await client.query('BEGIN');await client.query('SELECT pg_advisory_xact_lock($1)',[2026111801]);const old=(await client.query("SELECT setting_value FROM app_settings WHERE setting_key='payment_allocation_policy' FOR UPDATE")).rows[0]?.setting_value||'generated_by_payment_date';if(old!==policy){if(b.confirm_reallocation!==true)fail(409,'Changing payment allocation policy requires explicit confirmation and allocation rebuild.');const snapshot=(await client.query('SELECT pa.payment_id,pa.statement_id,pa.amount_minor FROM payment_allocations pa ORDER BY pa.payment_id,pa.statement_id')).rows;await client.query('INSERT INTO payment_allocation_rebuild_log(previous_policy,new_policy,allocations_before) VALUES($1,$2,$3::jsonb)',[old,policy,JSON.stringify(snapshot)]);await client.query("INSERT INTO app_settings(setting_key,setting_value) VALUES('payment_allocation_policy',$1) ON CONFLICT(setting_key) DO UPDATE SET setting_value=EXCLUDED.setting_value,updated_at=CURRENT_TIMESTAMP",[policy]);const cardIds=(await client.query('SELECT id FROM credit_cards ORDER BY id')).rows;for(const card of cardIds){await client.query('DELETE FROM payment_allocations WHERE payment_id IN (SELECT id FROM bill_payments WHERE card_id=$1)',[card.id]);const payments=(await client.query('SELECT id,amount_minor,paid_at::text paid_at FROM bill_payments WHERE card_id=$1 AND deleted_at IS NULL ORDER BY paid_at,id',[card.id])).rows;for(const payment of payments)await allocatePayment(payment.id,Number(card.id),minor(payment.amount_minor),payment.paid_at,client);}}await client.query('COMMIT');}catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}}
       return json(res,200,{ok:true});}

@@ -32,7 +32,7 @@ export default function CardView(props: Props) {
     Check, ChevronDown, Empty, Modal, ModalLink, Pencil, Plus,
     Search, ShieldCheck, TxnRow, Wallet, X, activeCard, cardTxnQuery, currentEnd,
     currentStart, cycle, cycleSheetOpen, cycleTxns, day, groupedCycleTxns, money,
-    monthLabel, notify, perform, request, rupeesToMinor, selectedStatement,
+    monthLabel, notify, onStatementAction, request, rupeesToMinor, selectedStatement,
     setActiveCard, setCardTxnQuery, setCycleSheetOpen, setEditTxn, shownCycleTxns,
   } = props;
 
@@ -54,32 +54,19 @@ export default function CardView(props: Props) {
       notify('Enter a valid statement amount.', 'error');
       return;
     }
-    void perform(
-      () => request('statement-action', 'POST', {
-        id: selectedStatement.id,
-        operation: 'confirm',
-        bank_amount_minor: rupeesToMinor(raw),
-      }),
-      'Statement confirmed against bank statement',
-    );
+    void onStatementAction(selectedStatement, 'confirm', rupeesToMinor(raw));
   };
 
   const toggleStatementLock = () => {
     if (!selectedStatement) return;
     if (selectedStatement.is_locked) {
       if (confirm('Unlock this statement so transactions in this cycle can be edited?')) {
-        void perform(() => request('statement-action', 'POST', {
-          id: selectedStatement.id,
-          operation: 'unlock',
-        }), 'Statement unlocked');
+        void onStatementAction(selectedStatement, 'unlock');
       }
       return;
     }
     if (confirm('Lock this statement? Transactions in this cycle will require unlocking before they can be changed.')) {
-      void perform(() => request('statement-action', 'POST', {
-        id: selectedStatement.id,
-        operation: 'lock',
-      }), 'Statement locked');
+      void onStatementAction(selectedStatement, 'lock');
     }
   };
 
@@ -151,7 +138,7 @@ export default function CardView(props: Props) {
 
     <div className="mb-3">
       <div className="flex items-center justify-between gap-3">
-        <h2 className="font-bold">Transactions</h2>
+        <h2 className="font-bold">Transactions ({shownCycleTxns.length})</h2>
         <span className="shrink-0 text-sm font-semibold tabular-nums text-neutral-500">{money(cycleExpensesMinor)}</span>
       </div>
       <p className="mt-1 text-xs text-neutral-500">Allocated by settlement date · {day(cycleStart)} – {day(cycleEnd)}</p>
@@ -160,7 +147,7 @@ export default function CardView(props: Props) {
     {shownCycleTxns.length === 0 ? <Empty title={cycleTxns.length === 0 ? "No transactions in this cycle" : "No matching transactions"} detail={cycleTxns.length === 0 ? "Transactions appear here according to this card's settlement-date billing rules." : "Try another search term or clear the search."}/> : <div className="space-y-6">
       {groupedCycleTxns.map(([month, dates]) => <section key={month}>
         <div className="transaction-month-sticky sticky z-10 -mx-1 mb-2 flex items-center justify-between border-b border-neutral-800/80 bg-neutral-950/95 px-1 py-2 backdrop-blur">
-          <h3 className="font-bold">{monthLabel(month)}</h3>
+          <h3 className="font-bold">{monthLabel(month)} ({dates.reduce((count, [, list]) => count + list.length, 0)})</h3>
           <span className="text-xs font-medium tabular-nums text-neutral-400">{money(dates.reduce((sum, [, list]) => sum + list.reduce((total, txn) => total + txn.amount_minor, 0), 0))}</span>
         </div>
         <div className="space-y-3">
