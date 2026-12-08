@@ -1,8 +1,12 @@
 'use client';
 
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import { queryKeys } from './query-keys';
+import { calculateUpcomingBills } from '../api/billing.js';
+import { projectPaymentAllocations } from './financial-projection';
+import { ledgerReducer, type LedgerState } from './ledger-state';
+import { runOptimisticMutation } from './mutation-coordinator';
 import { BrowserRouter, Link, Navigate, useLocation, useNavigate, useRoutes } from 'react-router-dom';
 import { createPortal } from 'react-dom';
 import { clearBootstrapCache, readBootstrapCache, writeBootstrapCache, enqueueLocalMutation, listOutboxOperations, removeOutboxOperation, updateOutboxOperation, putLocalRecord, deleteLocalRecord, getLocalRecord, listLocalRecords, type BootstrapSnapshot, type LocalRecord } from './data-cache';
@@ -137,7 +141,7 @@ type ReceiptStorageStatus = { state:'checking'|'unconfigured'|'available'|'unrea
 type Tab = 'dashboard'|'transactions'|'settings'|'card'|'payments'|null;
 type ModalDisplayMode = 'modal' | 'full-page';
 type Filters = { month:string; card_id:string; method:string; upi_app_id:string; category:string; q:string; from:string; to:string };
-type BootstrapData = { cards:Card[]; transactions:Txn[]; apps:AppItem[]; dashboard:any; payments:Payment[]; statements:Statement[]; settings:{monthly_budget_minor:number|string;categories?:string[];outstanding_display_mode?:'monthly'|'historical'|'both';payment_allocation_policy?:'all_fifo'|'generated_by_payment_date'} };
+type BootstrapData = { cards:Card[]; transactions:Txn[]; apps:AppItem[]; dashboard:any; payments:Payment[]; statements:Statement[]; settings:{monthly_budget_minor:number|string;categories?:string[];outstanding_display_mode?:'monthly'|'historical'|'both';payment_allocation_policy?:'all_fifo'|'generated_by_payment_date';default_transaction_card_id?:number|null;default_transaction_payment_method?:'upi'|'online'|'swipe'|null;default_transaction_upi_app_id?:number|null} };
 
 const APP_BASE = '';
 const API = `${APP_BASE}/api`;
@@ -204,7 +208,7 @@ function acquireModalScrollLock() {
     }
   };
 }
-function Modal({title,onClose,children,wide=false,noScroll=false,bottomSheet=false,inline=false,fixedActions=false}:{title:string;onClose:()=>void;children:React.ReactNode;wide?:boolean;noScroll?:boolean;bottomSheet?:boolean;inline?:boolean;fixedActions?:boolean}) {
+function Modal({title,onClose,children,wide=false,noScroll=false,bottomSheet=false,inline=false,fixedActions=false,adaptivePicker=false}:{title:string;onClose:()=>void;children:React.ReactNode;wide?:boolean;noScroll?:boolean;bottomSheet?:boolean;inline?:boolean;fixedActions?:boolean;adaptivePicker?:boolean}) {
   const onCloseRef = useRef(onClose);
   useEffect(() => { onCloseRef.current = onClose; }, [onClose]);
   useEffect(()=>{
@@ -214,7 +218,7 @@ function Modal({title,onClose,children,wide=false,noScroll=false,bottomSheet=fal
     window.addEventListener('keydown',onKey);
     return()=>{window.removeEventListener('keydown',onKey);releaseScrollLock();};
   },[inline]);
-  const view=<div className={`sheet-backdrop fixed inset-0 z-100 flex items-end justify-center ${bottomSheet?'sheet-bottom-backdrop':'sm:items-center sm:p-4'}`} onMouseDown={e=>{if(e.target===e.currentTarget)onClose()}}><section role="dialog" aria-modal="true" aria-label={title} className={`sheet w-full border border-neutral-800 bg-neutral-950 shadow-2xl ${noScroll?'sheet-no-scroll card-form-sheet':''} ${fixedActions?'sheet-fixed-actions':''} ${bottomSheet?'sheet-bottom-sheet':''} ${wide?'sm:max-w-2xl':'sm:max-w-lg'}`}><div className="sticky top-0 z-10 flex items-center justify-between border-b border-neutral-800 bg-neutral-950/95 px-4 py-4 backdrop-blur"><div className="text-base font-bold text-neutral-100">{title}</div><button type="button" onClick={onClose} aria-label="Close" className="rounded-full p-2 text-neutral-400 hover:bg-neutral-800"><X size={20}/></button></div><div className={`p-4 sm:p-5 ${fixedActions?'sheet-fixed-actions-content':''}`}>{children}</div></section></div>;
+  const view=<div className={`sheet-backdrop fixed inset-0 z-100 flex items-end justify-center ${bottomSheet?'sheet-bottom-backdrop':'sm:items-center sm:p-4'}`} onMouseDown={e=>{if(e.target===e.currentTarget)onClose()}}><section role="dialog" aria-modal="true" aria-label={title} className={`sheet w-full border border-neutral-800 bg-neutral-950 shadow-2xl ${noScroll?'sheet-no-scroll card-form-sheet':''} ${fixedActions?'sheet-fixed-actions':''} ${adaptivePicker?'sheet-adaptive-picker':''} ${bottomSheet?'sheet-bottom-sheet':''} ${wide?'sm:max-w-2xl':'sm:max-w-lg'}`}><div className="sticky top-0 z-10 flex items-center justify-between border-b border-neutral-800 bg-neutral-950/95 px-4 py-4 backdrop-blur"><div className="text-base font-bold text-neutral-100">{title}</div><button type="button" onClick={onClose} aria-label="Close" className="rounded-full p-2 text-neutral-400 hover:bg-neutral-800"><X size={20}/></button></div><div className={`p-4 sm:p-5 ${fixedActions?'sheet-fixed-actions-content':''} ${adaptivePicker?'sheet-adaptive-picker-content':''}`}>{children}</div></section></div>;
   if (inline) return <section role="region" aria-label={title} className="mx-auto w-full max-w-3xl overflow-hidden rounded-3xl border border-neutral-800 bg-neutral-950"><div className="flex items-center justify-between border-b border-neutral-800 px-4 py-3"><h2 className="text-base font-bold">{title}</h2><button type="button" onClick={onClose} aria-label="Close" className="rounded-full p-2 text-neutral-400 hover:bg-neutral-800"><X size={19}/></button></div><div className="p-4">{children}</div></section>;
   return createPortal(view,document.body);
 }
@@ -346,16 +350,56 @@ function AppShell() {
   };
   const goTab = (next: Tab) => navigate(routeForTab(next));
   const closeRouteModal = (fallback: string) => backgroundLocation ? navigate(-1) : navigate(fallback);
+  const finishFormNavigation = (fallback: string) => {
+    const returnTo = (location.state as { returnTo?: unknown } | null)?.returnTo;
+    if (backgroundLocation) navigate(-1);
+    else if (typeof returnTo === 'string' && returnTo.startsWith('/')) navigate(returnTo);
+    else navigate(fallback);
+  };
   const [status,setStatus]=useState<Status|null>(null); const [receiptStorageStatus,setReceiptStorageStatus]=useState<ReceiptStorageStatus>({state:'checking',configured:false,reachable:false,message:'Checking receipt storage configuration…'}); const statusRef=useRef<Status|null>(null); const [loading,setLoading]=useState(true); const [error,setError]=useState(''); const [syncState,setSyncState]=useState<'syncing'|'synced'|'pending'|'offline'|'error'>('syncing'); const [dataReady,setDataReady]=useState(false); const lastSyncRef=useRef(0); const [toast,setToast]=useState<{message:string;kind:'success'|'error'|'info'}|null>(null);
   useEffect(() => { statusRef.current = status; }, [status]);
-  const tab:Tab = (()=>{const path=(backgroundLocation?.pathname || location.pathname).replace(/\/$/,'')||'/'; if(path==='/help'||path.startsWith('/help/'))return null; if(path==='/transactions'||path.startsWith('/transactions/'))return 'transactions'; if(path==='/settings'||path.startsWith('/settings/'))return 'settings'; if(path==='/payments'||path.startsWith('/payments/'))return 'payments'; if(path.startsWith('/cards/'))return 'card'; if(path==='/cards')return 'card'; if(path==='/dashboard'||path==='/')return 'dashboard'; return null;})(); const [cards,setCards]=useState<Card[]>([]); const [txns,setTxns]=useState<Txn[]>([]); const [statements,setStatements]=useState<Statement[]>([]); const [payments,setPayments]=useState<Payment[]>([]); const [deletedPayments,setDeletedPayments]=useState<Payment[]>([]); const [apps,setApps]=useState<AppItem[]>([]); const [dashboard,setDashboard]=useState<any>(null); const [activeCard,setActiveCard]=useState<Card|null>(null); const [cycle,setCycle]=useState('current'); const [cycleSheetOpen,setCycleSheetOpen]=useState(false);
+  const tab:Tab = (()=>{const path=(backgroundLocation?.pathname || location.pathname).replace(/\/$/,'')||'/'; if(path==='/help'||path.startsWith('/help/'))return null; if(path==='/transactions'||path.startsWith('/transactions/'))return 'transactions'; if(path==='/settings'||path.startsWith('/settings/'))return 'settings'; if(path==='/payments'||path.startsWith('/payments/'))return 'payments'; if(path.startsWith('/cards/'))return 'card'; if(path==='/cards')return 'card'; if(path==='/dashboard'||path==='/')return 'dashboard'; return null;})(); const [ledgerState,dispatchLedger]=useReducer(ledgerReducer<LedgerState<Card,Txn,Statement,Payment,AppItem,any>>, {cards:[],transactions:[],statements:[],payments:[],deletedPayments:[],apps:[],dashboard:null,settings:{budgetMinor:0,categories:['Groceries','Fuel','Food & dining','Shopping','Bills & utilities','Travel','Education','Health','Entertainment','Other'],outstandingDisplayMode:'both',paymentAllocationPolicy:'generated_by_payment_date',defaultTransactionCardId:null,defaultTransactionPaymentMethod:null,defaultTransactionUpiAppId:null}});
+  const ledgerStateRef=useRef(ledgerState); ledgerStateRef.current=ledgerState;
+  const commitLedgerPatch=useCallback((patch:Partial<typeof ledgerState>)=>{ledgerStateRef.current={...ledgerStateRef.current,...patch};dispatchLedger({type:'patch',value:patch});},[]);
+  const cards=ledgerState.cards; const txns=ledgerState.transactions; const statements=ledgerState.statements; const payments=ledgerState.payments; const deletedPayments=ledgerState.deletedPayments; const apps=ledgerState.apps; const dashboard=ledgerState.dashboard;
+  const setCards=useCallback((value:React.SetStateAction<Card[]>)=>commitLedgerPatch({cards:typeof value==='function'?value(ledgerStateRef.current.cards):value}),[commitLedgerPatch]);
+  const setTxns=useCallback((value:React.SetStateAction<Txn[]>)=>commitLedgerPatch({transactions:typeof value==='function'?value(ledgerStateRef.current.transactions):value}),[commitLedgerPatch]);
+  const setStatements=useCallback((value:React.SetStateAction<Statement[]>)=>commitLedgerPatch({statements:typeof value==='function'?value(ledgerStateRef.current.statements):value}),[commitLedgerPatch]);
+  const setPayments=useCallback((value:React.SetStateAction<Payment[]>)=>commitLedgerPatch({payments:typeof value==='function'?value(ledgerStateRef.current.payments):value}),[commitLedgerPatch]);
+  const setDeletedPayments=useCallback((value:React.SetStateAction<Payment[]>)=>commitLedgerPatch({deletedPayments:typeof value==='function'?value(ledgerStateRef.current.deletedPayments):value}),[commitLedgerPatch]);
+  const setApps=useCallback((value:React.SetStateAction<AppItem[]>)=>commitLedgerPatch({apps:typeof value==='function'?value(ledgerStateRef.current.apps):value}),[commitLedgerPatch]);
+  const setDashboard=useCallback((value:React.SetStateAction<any>)=>commitLedgerPatch({dashboard:typeof value==='function'?value(ledgerStateRef.current.dashboard):value}),[commitLedgerPatch]);
+  const budgetMinor=ledgerState.settings.budgetMinor; const categories=ledgerState.settings.categories; const outstandingDisplayMode=ledgerState.settings.outstandingDisplayMode; const paymentAllocationPolicy=ledgerState.settings.paymentAllocationPolicy; const defaultTransactionCardId=ledgerState.settings.defaultTransactionCardId; const defaultTransactionPaymentMethod=ledgerState.settings.defaultTransactionPaymentMethod; const defaultTransactionUpiAppId=ledgerState.settings.defaultTransactionUpiAppId;
+  const setBudgetMinor=useCallback((value:number|((previous:number)=>number))=>commitLedgerPatch({settings:{...ledgerStateRef.current.settings,budgetMinor:typeof value==='function'?value(ledgerStateRef.current.settings.budgetMinor):value}}),[commitLedgerPatch]);
+  const setCategories=useCallback((value:string[]|((previous:string[])=>string[]))=>commitLedgerPatch({settings:{...ledgerStateRef.current.settings,categories:typeof value==='function'?value(ledgerStateRef.current.settings.categories):value}}),[commitLedgerPatch]);
+  const setOutstandingDisplayMode=useCallback((value:'monthly'|'historical'|'both')=>commitLedgerPatch({settings:{...ledgerStateRef.current.settings,outstandingDisplayMode:value}}),[commitLedgerPatch]);
+  const setPaymentAllocationPolicy=useCallback((value:'all_fifo'|'generated_by_payment_date')=>commitLedgerPatch({settings:{...ledgerStateRef.current.settings,paymentAllocationPolicy:value}}),[commitLedgerPatch]);
+  const [lastUsedTransactionCardId,setLastUsedTransactionCardId]=useState<number|null>(null);
+  const [lastUsedTransactionPaymentMethod,setLastUsedTransactionPaymentMethod]=useState<'upi'|'online'|'swipe'|null>(null);
+  const [lastUsedTransactionUpiAppId,setLastUsedTransactionUpiAppId]=useState<number|null>(null);
+  useEffect(()=>{
+    setLastUsedTransactionCardId(null);setLastUsedTransactionPaymentMethod(null);setLastUsedTransactionUpiAppId(null);
+    if(!status?.user_id)return;
+    try{
+      const suffix=String(status.user_id);
+      const transactionCard=Number(localStorage.getItem(`ccm-last-transaction-card:${suffix}`));
+      const transactionMethod=localStorage.getItem(`ccm-last-transaction-method:${suffix}`);
+      const transactionApp=Number(localStorage.getItem(`ccm-last-transaction-app:${suffix}`));
+      setLastUsedTransactionCardId(transactionCard>0?transactionCard:null);
+      setLastUsedTransactionPaymentMethod(transactionMethod==='upi'||transactionMethod==='online'||transactionMethod==='swipe'?transactionMethod:null);
+      setLastUsedTransactionUpiAppId(transactionApp>0?transactionApp:null);
+    }catch{/* Device storage can be unavailable; forms retain their normal fallback. */}
+  },[status?.user_id]);
+  const rememberLastUsed=(key:'transaction-card'|'transaction-method'|'transaction-app',value:number|string)=>{const normalized=String(value);if(key==='transaction-card')setLastUsedTransactionCardId(Number(value));else if(key==='transaction-method'&&['upi','online','swipe'].includes(normalized))setLastUsedTransactionPaymentMethod(normalized as 'upi'|'online'|'swipe');else if(key==='transaction-app')setLastUsedTransactionUpiAppId(Number(value));try{const suffix=String(status?.user_id||'guest');localStorage.setItem(`ccm-last-${key}:${suffix}`,normalized);}catch{/* Keep the current form session usable if storage is unavailable. */}};
+
+  const [activeCard,setActiveCard]=useState<Card|null>(null); const [cycle,setCycle]=useState('current'); const [cycleSheetOpen,setCycleSheetOpen]=useState(false);
   const [editTxn,setEditTxn]=useState<Txn|null>(null); const [editCard,setEditCard]=useState<Card|null>(null); const [editPayment,setEditPayment]=useState<Payment|null>(null);
   const [filters,setFilters]=useState<Filters>({month:'',card_id:'',method:'',upi_app_id:'',category:'',q:'',from:'',to:''}); const [filtersOpen,setFiltersOpen]=useState(false); const [cardTxnQuery,setCardTxnQuery]=useState('');
- const [summaryExpanded,setSummaryExpanded]=useState(true); const [cardsExpanded,setCardsExpanded]=useState(true); const [busy,setBusy]=useState(false); const mutationLocksRef=useRef<Set<string>>(new Set()); const overviewIndexPreferenceExists=useRef(false); const [overviewIndex,setOverviewIndex]=useState<0|1>(()=>{try{const saved=localStorage.getItem('ccm-dashboard-overview-index'); overviewIndexPreferenceExists.current=saved==='0'||saved==='1'; return saved==='1'?1:0}catch{return 0}}); const overviewTrackRef=useRef<HTMLDivElement>(null);
+ const [summaryExpanded,setSummaryExpanded]=useState(true); const [cardsExpanded,setCardsExpanded]=useState(true); const [busy,setBusy]=useState(false); const mutationLocksRef=useRef<Set<string>>(new Set()); const mutationEpochRef=useRef(0); const noteMutationStart=()=>{mutationEpochRef.current+=1}; const overviewIndexPreferenceExists=useRef(false); const [overviewIndex,setOverviewIndex]=useState<0|1>(()=>{try{const saved=localStorage.getItem('ccm-dashboard-overview-index'); overviewIndexPreferenceExists.current=saved==='0'||saved==='1'; return saved==='1'?1:0}catch{return 0}}); const overviewTrackRef=useRef<HTMLDivElement>(null);
   useEffect(()=>{try{localStorage.setItem('ccm-dashboard-overview-index',String(overviewIndex))}catch{}},[overviewIndex]);
   useEffect(()=>{const track=overviewTrackRef.current;if(!track)return;const target=track.clientWidth*overviewIndex;if(Math.abs(track.scrollLeft-target)>2)track.scrollTo({left:target,behavior:'auto'})},[overviewIndex]);
   const [density,setDensity]=useState<'compact'|'comfortable'>(()=>{try{const saved=localStorage.getItem('ccm-density');if(saved==='compact'||saved==='comfortable')return saved;return window.matchMedia('(max-width: 640px)').matches?'compact':'comfortable'}catch{return 'compact'}});
-  const [budgetMinor,setBudgetMinor]=useState(0); const [outstandingDisplayMode,setOutstandingDisplayMode]=useState<'monthly'|'historical'|'both'>('both'); const [paymentAllocationPolicy,setPaymentAllocationPolicy]=useState<'all_fifo'|'generated_by_payment_date'>('generated_by_payment_date'); const [budgetInput,setBudgetInput]=useState(''); const [budgetEditing,setBudgetEditing]=useState(false); const [categories,setCategories]=useState<string[]>(['Groceries','Fuel','Food & dining','Shopping','Bills & utilities','Travel','Education','Health','Entertainment','Other']); const [editingCategory,setEditingCategory]=useState<string|null>(null); const [editingCategoryName,setEditingCategoryName]=useState(''); const [newCategory,setNewCategory]=useState(''); const [installPrompt,setInstallPrompt]=useState<any>(null);
+  const [budgetInput,setBudgetInput]=useState(''); const [budgetEditing,setBudgetEditing]=useState(false); const [editingCategory,setEditingCategory]=useState<string|null>(null); const [editingCategoryName,setEditingCategoryName]=useState(''); const [newCategory,setNewCategory]=useState(''); const [installPrompt,setInstallPrompt]=useState<any>(null);
   const [cycleData,setCycleData]=useState<{key:string;list:Txn[]}|null>(null); const [editingAppId,setEditingAppId]=useState<number|null>(null); const [editingAppName,setEditingAppName]=useState('');
   useEffect(() => {
     if (location.pathname !== '/settings' || !location.hash) return;
@@ -467,9 +511,53 @@ function AppShell() {
         await removeOutboxOperation(ownerId,operation.opId);
         deliveredAny = true;
       }catch(error){
-        const attempts=operation.attempts+1;
-        await updateOutboxOperation(ownerId,operation.opId,{status:'pending',attempts,nextAttemptAt:Date.now()+Math.min(60*60*1000,1000*2**Math.min(attempts,10)),lastError:(error as Error).message});
-        notify(`A queued transaction could not sync yet: ${(error as Error).message}`,'error');
+        // A mutation that reached the server and was rejected must not remain
+        // visible as if it were saved. Restore the last confirmed value and
+        // remove the failed outbox operation. Offline changes are still queued
+        // without attempting delivery; this rollback runs only after an actual
+        // synchronization attempt fails.
+        const previousData = operation.previousData as Txn | null | undefined;
+        const optimisticId = Number(operation.entityId);
+        const optimisticRecord = await getLocalRecord<Txn>(ownerId, 'transaction', operation.entityId);
+        const optimisticValue = operation.action === 'delete' ? null : optimisticRecord?.data || null;
+        const restored = previousData || null;
+        const adjustments = [
+          ...(restored ? [{ transaction: restored, delta: Number(restored.amount_minor || 0) }] : []),
+          ...(optimisticValue ? [{ transaction: optimisticValue, delta: -Number(optimisticValue.amount_minor || 0) }] : []),
+        ];
+        if (operation.action === 'create') {
+          await deleteLocalRecord(ownerId, 'transaction', operation.entityId);
+          setTxns(current => current.filter(item => item.id !== optimisticId));
+          setDashboard((current: any) => current ? { ...current, latest: (current.latest || []).filter((item: Txn) => item.id !== optimisticId) } : current);
+        } else if (restored) {
+          await putLocalRecord({ ownerId, entity: 'transaction', id: String(restored.id), data: restored, updatedAt: Date.now(), syncState: 'synced' });
+          setTxns(current => {
+            const withoutOptimistic = current.filter(item => item.id !== optimisticId);
+            return [...withoutOptimistic, restored].sort((a, b) => b.txn_at.localeCompare(a.txn_at) || b.id - a.id);
+          });
+          setDashboard((current: any) => current ? {
+            ...current,
+            latest: [...(current.latest || []).filter((item: Txn) => item.id !== optimisticId), restored]
+              .sort((a: Txn, b: Txn) => b.txn_at.localeCompare(a.txn_at) || b.id - a.id).slice(0, 5),
+          } : current);
+        }
+        if (adjustments.length) {
+          const applyAdjustments = (card: Card) => adjustments.reduce((amount, adjustment) => {
+            const txn = adjustment.transaction;
+            const inCycle = card.id === txn.card_id && !!card.cycle_start && !!card.cycle_end
+              && txn.settlement_date >= card.cycle_start && txn.settlement_date <= card.cycle_end;
+            return inCycle ? amount + adjustment.delta : amount;
+          }, Number(card.current_minor || 0));
+          setCards(current => current.map(card => ({ ...card, current_minor: applyAdjustments(card) })));
+          setDashboard((current: any) => current ? {
+            ...current,
+            cards: (current.cards || []).map((card: Card) => ({ ...card, current_minor: applyAdjustments(card) })),
+          } : current);
+        }
+        await removeOutboxOperation(ownerId, operation.opId);
+        const message = (error as Error).message || 'Synchronization failed.';
+        setSyncState(navigator.onLine ? 'error' : 'offline');
+        notify(`Transaction was reverted because synchronization failed: ${message}`, 'error');
         break;
       }
     }
@@ -480,9 +568,40 @@ function AppShell() {
   },[notify,queryClient]);
   const applyBootstrap=useCallback((b:BootstrapData)=>{
     const enriched=(b.cards||[]).map(card=>({...card,...((b.dashboard?.cards||[]).find((x:Card)=>x.id===card.id)||{})}));
-    setCards(enriched);setTxns(b.transactions||[]);setApps(b.apps||[]);setDashboard(b.dashboard||null);setPayments((b.payments||[]).filter((p:Payment)=>!p.deleted_at));setDeletedPayments((b.payments||[]).filter((p:Payment)=>!!p.deleted_at));setStatements(b.statements||[]);
-    const bm=Number(b.settings?.monthly_budget_minor||0);setBudgetMinor(bm);setBudgetInput(bm?minorToRupees(bm):'');if(Array.isArray(b.settings?.categories)&&b.settings.categories.length)setCategories(b.settings.categories);setOutstandingDisplayMode(b.settings?.outstanding_display_mode||'both');setPaymentAllocationPolicy(b.settings?.payment_allocation_policy||'generated_by_payment_date');
-    setActiveCard(prev=>prev?enriched.find(card=>card.id===prev.id)||prev:null);setDataReady(true);
+    const bm=Number(b.settings?.monthly_budget_minor||0);
+    const current=ledgerStateRef.current;
+    const locks=mutationLocksRef.current;
+    const hasLock=(prefix:string)=>[...locks].some(key=>key===prefix||key.startsWith(`${prefix}:`));
+    const preserveCards=hasLock('card');
+    const preserveTransactions=hasLock('transaction');
+    const preservePayments=locks.has('payment-ledger')||hasLock('statement');
+    const preserveApps=hasLock('upi-app');
+    const preserveBudget=locks.has('setting:budget');
+    const preserveCategories=locks.has('setting:categories');
+    const preserveOutstanding=locks.has('setting:outstanding-display');
+    const preserveAllocation=locks.has('setting:payment-allocation');
+    const preserveFormPreferences=locks.has('setting:default-transaction-card')||locks.has('setting:default-transaction-method')||locks.has('setting:default-transaction-app');
+    const hasLedgerMutation=preserveCards||preserveTransactions||preservePayments||preserveApps||preserveBudget||preserveCategories||preserveOutstanding||preserveAllocation||preserveFormPreferences;
+    const settings={
+      budgetMinor:preserveBudget?current.settings.budgetMinor:bm,
+      categories:preserveCategories?current.settings.categories:(Array.isArray(b.settings?.categories)&&b.settings.categories.length?b.settings.categories:ledgerStateRef.current.settings.categories),
+      outstandingDisplayMode:preserveOutstanding?current.settings.outstandingDisplayMode:(b.settings?.outstanding_display_mode||'both'),
+      paymentAllocationPolicy:preserveAllocation?current.settings.paymentAllocationPolicy:(b.settings?.payment_allocation_policy||'generated_by_payment_date'),
+      defaultTransactionCardId:locks.has('setting:default-transaction-card')?current.settings.defaultTransactionCardId:(Number(b.settings?.default_transaction_card_id)||null),
+      defaultTransactionPaymentMethod:locks.has('setting:default-transaction-method')?current.settings.defaultTransactionPaymentMethod:(['upi','online','swipe'].includes(String(b.settings?.default_transaction_payment_method))?b.settings?.default_transaction_payment_method:null),
+      defaultTransactionUpiAppId:locks.has('setting:default-transaction-app')?current.settings.defaultTransactionUpiAppId:(Number(b.settings?.default_transaction_upi_app_id)||null),
+    };
+    dispatchLedger({type:'replace',value:{
+      cards:preserveCards?current.cards:enriched,
+      transactions:preserveTransactions?current.transactions:(b.transactions||[]),
+      apps:preserveApps?current.apps:(b.apps||[]),
+      dashboard:hasLedgerMutation?current.dashboard:(b.dashboard||null),
+      payments:preservePayments?current.payments:(b.payments||[]).filter((p:Payment)=>!p.deleted_at),
+      deletedPayments:preservePayments?current.deletedPayments:(b.payments||[]).filter((p:Payment)=>!!p.deleted_at),
+      statements:preservePayments?current.statements:(b.statements||[]),settings,
+    }});
+    if(!preserveBudget)setBudgetInput(bm?minorToRupees(bm):'');
+    setActiveCard(prev=>prev?(preserveCards?current.cards:enriched).find(card=>card.id===prev.id)||prev:null);setDataReady(true);
   },[]);
   const applyPendingTransactionOverlay=useCallback(async(ownerId:string,serverTransactions:Txn[],serverCards:Card[])=>{
     const [records,operations]=await Promise.all([
@@ -518,8 +637,17 @@ function AppShell() {
   },[]);
   const loadData=useCallback(async(ownerId?:string,silent=false)=>{
     if(!silent)setSyncState('syncing');
+    const mutationEpochAtStart=mutationEpochRef.current;
+    const mutationAlreadyRunning=mutationLocksRef.current.size>0;
     try{
-      const b=await queryClient.fetchQuery({queryKey:queryKeys.bootstrap,queryFn:()=>request<BootstrapData>('bootstrap'),staleTime:30_000});
+      const b=await queryClient.fetchQuery({queryKey:queryKeys.bootstrap,queryFn:()=>request<BootstrapData>('bootstrap'),staleTime:0});
+      // A bootstrap request can have been served from a snapshot taken before a
+      // mutation. Never let that response overwrite the newer local ledger.
+      const mutationChangedDuringFetch=mutationEpochRef.current!==mutationEpochAtStart;
+      if(mutationAlreadyRunning||mutationChangedDuringFetch){
+        if(!silent)setSyncState('synced');
+        return b;
+      }
       applyBootstrap(b);
       const currentStatus=statusRef.current;
       const effectiveOwnerId=ownerId??(currentStatus?.user_id?String(currentStatus.user_id):'');
@@ -561,46 +689,64 @@ function AppShell() {
   useEffect(()=>{void boot()},[boot]);
   useEffect(()=>{
     if(!dataReady||!status?.authenticated)return;
-    const snapshot:BootstrapSnapshot={version:1,savedAt:Date.now(),data:{cards,transactions:txns,apps,dashboard,payments,statements,settings:{monthly_budget_minor:budgetMinor,categories}}};
+    const snapshot:BootstrapSnapshot={version:1,savedAt:Date.now(),data:{cards,transactions:txns,apps,dashboard,payments,statements,settings:{monthly_budget_minor:budgetMinor,categories,outstanding_display_mode:outstandingDisplayMode,payment_allocation_policy:paymentAllocationPolicy,default_transaction_card_id:defaultTransactionCardId,default_transaction_payment_method:defaultTransactionPaymentMethod,default_transaction_upi_app_id:defaultTransactionUpiAppId}}};
     void writeBootstrapCache(snapshot).catch(()=>{});
-  },[dataReady,status?.authenticated,cards,txns,apps,dashboard,payments,statements,budgetMinor,categories]);
+  },[dataReady,status?.authenticated,cards,txns,apps,dashboard,payments,statements,budgetMinor,categories,defaultTransactionCardId,defaultTransactionPaymentMethod,defaultTransactionUpiAppId]);
   useEffect(()=>{
-    // Background outbox delivery must never trigger a full bootstrap refresh.
-    // Re-fetching bootstrap on a short timer made the whole app appear to
-    // continuously refresh even when there were no pending mutations.
+    // Replay pending transaction writes on reconnect/resume. Shared React state
+    // propagates mutations across all screens in this running app instance, so
+    // periodic bootstrap polling is unnecessary and intentionally disabled.
     let syncInFlight=false;
-    const syncPendingOnly=()=>{
-      if(syncInFlight||document.visibilityState!=='visible'||!navigator.onLine||!status?.authenticated||!status.user_id)return;
+    let disposed=false;
+    const syncPending=async()=>{
+      if(disposed||syncInFlight||!navigator.onLine||!status?.authenticated||!status.user_id)return;
       syncInFlight=true;
-      void syncTransactionOutbox(String(status.user_id)).finally(()=>{syncInFlight=false;});
+      try{
+        await syncTransactionOutbox(String(status.user_id));
+        if(!disposed){
+          const remaining=await listOutboxOperations(String(status.user_id));
+          setSyncState(remaining.some(operation=>operation.entity==='transaction')?'pending':'synced');
+        }
+      }catch{
+        if(!disposed)setSyncState(navigator.onLine?'error':'offline');
+      }finally{syncInFlight=false;}
     };
-    const onOnline=()=>syncPendingOnly();
+    const onOnline=()=>{void syncPending();};
+    const onVisible=()=>{if(document.visibilityState==='visible')void syncPending();};
     window.addEventListener('online',onOnline);
-    document.addEventListener('visibilitychange',syncPendingOnly);
-    return()=>{window.removeEventListener('online',onOnline);document.removeEventListener('visibilitychange',syncPendingOnly)};
+    document.addEventListener('visibilitychange',onVisible);
+    return()=>{disposed=true;window.removeEventListener('online',onOnline);document.removeEventListener('visibilitychange',onVisible);};
   },[status?.authenticated,status?.user_id,syncTransactionOutbox]);
   const perform=async(fn:()=>Promise<any>,success?:string)=>{
-    setBusy(true);setError('');setSyncState('syncing');let committed=false;
-    try{
-      await fn();committed=true;
-      try{await queryClient.invalidateQueries({queryKey:queryKeys.all});await loadData()}catch(e){const message=(e as Error).message;setSyncState(navigator.onLine?'error':'offline');setError(`Change saved, but refresh failed: ${message}`);notify('Change saved; refresh will retry.','info');return true;}
-      if(success)notify(success);return true;
-    }catch(e){
-      const message=(e as Error).message;setSyncState(navigator.onLine?'error':'offline');
-      if(committed){setError(`Change saved, but refresh failed: ${message}`);notify('Change saved; refresh will retry.','info');return true;}
-      setError(message);notify(message,'error');return false;
-    }finally{setBusy(false)}
+    // Generic command helper is intentionally not a data-refresh mechanism.
+    // Ledger mutations must update/reconcile their exact records through the
+    // mutation coordinator; only explicit user refresh/bootstrap calls reload all data.
+    setBusy(true);setError('');setSyncState('syncing');
+    try{await fn();setSyncState('synced');if(success)notify(success);return true;}
+    catch(e){const message=(e as Error).message;setSyncState(navigator.onLine?'error':'offline');setError(message);notify(message,'error');return false;}
+    finally{setBusy(false)}
   };
   const recalcTransactionSummaries=(list:Txn[])=>{
     const sorted=[...list].sort((a,b)=>b.txn_at.localeCompare(a.txn_at)||b.id-a.id);
-    // Apply only the local list delta to the server-provided cycle aggregate.
-    // Never rebuild a full cycle amount from the bootstrap's limited txn list.
+    // Preserve the server aggregate as the baseline because bootstrap transaction
+    // data is bounded. Apply only the visible-list delta to current-cycle totals.
     const refreshedCards=cards.map(card=>{
       const inCycle=(t:Txn)=>t.card_id===card.id&&!!card.cycle_start&&!!card.cycle_end&&t.settlement_date>=card.cycle_start&&t.settlement_date<=card.cycle_end;
       const before=txns.filter(inCycle).reduce((sum,t)=>sum+Number(t.amount_minor||0),0);
       const after=list.filter(inCycle).reduce((sum,t)=>sum+Number(t.amount_minor||0),0);
       return {...card,current_minor:Number(card.current_minor||0)+(after-before)};
     });
+    // Project statement bills from transaction changes only for unlocked rows.
+    // Confirmed bank amounts remain authoritative until the server reconciles them.
+    const projectedStatements=statements.map(statement=>{
+      if(statement.is_locked) return statement;
+      const total=list.filter(t=>t.card_id===statement.card_id && t.settlement_date>=statement.cycle_start && t.settlement_date<=statement.cycle_end).reduce((sum,t)=>sum+Number(t.amount_minor||0),0);
+      const changed=total!==Number(statement.amount_minor||0);
+      return {...statement,amount_minor:total,bill_amount_minor:statement.confirmed_at&&!changed&&statement.bank_amount_minor!=null?Number(statement.bank_amount_minor):total,confirmed_at:changed?null:statement.confirmed_at};
+    });
+    const allocation=projectPaymentAllocations(projectedStatements,payments,paymentAllocationPolicy);
+    setStatements(allocation.statements);
+    setPayments(allocation.payments);
     setCards(refreshedCards);
     setDashboard((prev:any)=>prev?{...prev,cards:prev.cards?.map((item:Card)=>refreshedCards.find(c=>c.id===item.id)||item),latest:sorted.slice(0,5)}:prev);
     setTxns(list);
@@ -620,7 +766,7 @@ function AppShell() {
   const cycleTxns=cycleData&&cycleData.key===cycleKey?cycleData.list:localCycleTxns;
   const shownCycleTxns=useMemo(()=>cycleTxns.filter(t=>!cardTxnQuery.trim()||`${t.particular} ${t.card_name} ${t.notes} ${t.upi_app_name} ${t.category||''}`.toLowerCase().includes(cardTxnQuery.trim().toLowerCase())).sort((a,b)=>b.txn_at.localeCompare(a.txn_at)||b.id-a.id),[cycleTxns,cardTxnQuery]);
   const groupedCycleTxns=useMemo(()=>{const months=new Map<string,Map<string,Txn[]>>();shownCycleTxns.forEach(t=>{const m=t.txn_at.slice(0,7),d=t.txn_at.slice(0,10);if(!months.has(m))months.set(m,new Map());const dates=months.get(m)!;if(!dates.has(d))dates.set(d,[]);dates.get(d)!.push(t)});return [...months.entries()].sort((a,b)=>b[0].localeCompare(a[0])).map(([month,dates])=>[month,[...dates.entries()].sort((a,b)=>b[0].localeCompare(a[0]))] as [string,[string,Txn[]][]])},[shownCycleTxns]);
-  const activeCards=cards.filter(c=>c.active); const currentSpend=Number(dashboard?.current_expenses_minor||0); const nextBudgetSpend=Number(dashboard?.next_budget_expenses_minor||0); const previousDues=Number(dashboard?.previous_dues_minor||0); const thisMonth=nowMonth(); const budgetMonth=String(dashboard?.budget_month||thisMonth); const nextBudgetMonth=String(dashboard?.next_budget_month||(()=>{const d=new Date(`${budgetMonth}-02T12:00:00`);d.setMonth(d.getMonth()+1);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`})()); const followingBudgetMonth=(()=>{const d=new Date(`${nextBudgetMonth}-02T12:00:00`);d.setMonth(d.getMonth()+1);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`})(); const calendarMonthSpend=txns.filter(t=>t.txn_at.slice(0,7)===thisMonth).reduce((sum,t)=>sum+t.amount_minor,0);
+  const activeCards=cards.filter(c=>c.active); const currentSpend=Number(dashboard?.current_expenses_minor||0); const nextBudgetSpend=Number(dashboard?.next_budget_expenses_minor||0); const previousDues=Number(dashboard?.previous_month_outstanding_minor??dashboard?.previous_dues_minor??0); const monthlyOutstanding=Number(dashboard?.monthly_outstanding_minor||0); const priorOutstanding=Number(dashboard?.prior_outstanding_minor||0); const historicalOutstanding=Number(dashboard?.historical_outstanding_minor??(monthlyOutstanding+priorOutstanding)); const dashboardOutstandingDisplayMode=outstandingDisplayMode||dashboard?.outstanding_display_mode||'both'; const thisMonth=nowMonth(); const budgetMonth=String(dashboard?.budget_month||thisMonth); const nextBudgetMonth=String(dashboard?.next_budget_month||(()=>{const d=new Date(`${budgetMonth}-02T12:00:00`);d.setMonth(d.getMonth()+1);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`})()); const followingBudgetMonth=(()=>{const d=new Date(`${nextBudgetMonth}-02T12:00:00`);d.setMonth(d.getMonth()+1);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`})(); const calendarPreviousMonth=(()=>{const d=new Date(`${budgetMonth}-02T12:00:00`);d.setMonth(d.getMonth()-1);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`})(); const previousCalendarMonthSpend=txns.filter(t=>t.txn_at.slice(0,7)===calendarPreviousMonth).reduce((sum,t)=>sum+t.amount_minor,0); const budgetCalendarMonthSpend=txns.filter(t=>t.txn_at.slice(0,7)===budgetMonth).reduce((sum,t)=>sum+t.amount_minor,0);
   const shiftIsoDate=(value:string,days:number)=>{const d=new Date(`${value.slice(0,10)}T12:00:00`);d.setDate(d.getDate()+days);return localDateString(d)};
   // Select the second monthly overview once every active card's bill is
   // scheduled to be available for the current calendar month. The configured
@@ -639,7 +785,13 @@ function AppShell() {
   const overviewDefaultIndex=lastBillingAvailabilityDate&&todayForOverview>=lastBillingAvailabilityDate?1:0;
   const overviewCardScheduleKey=activeCards.map(card=>`${card.id}:${card.billing_day}:${card.billing_rule}`).sort().join('|');
   const followingBudgetSpend=txns.reduce((sum,t)=>{const card=activeCards.find(c=>c.id===t.card_id);if(!card||!t.settlement_date)return sum;const cycle=cycleFor(card,t.settlement_date);const attributionDate=card.budget_attribution==='due'?shiftIsoDate(cycle.end,Number(card.due_days)||0):shiftIsoDate(cycle.end,1);return attributionDate.slice(0,7)===followingBudgetMonth?sum+t.amount_minor:sum},0);
-  const nextMonthUnpaid=statements.filter(s=>{const card=activeCards.find(c=>c.id===s.card_id);if(!card)return false;const attributionDate=card.budget_attribution==='due'?s.due_date: s.statement_date;return String(attributionDate).slice(0,7)===nextBudgetMonth}).reduce((sum,s)=>sum+Number(s.outstanding_minor||0),0);
+  // Upcoming Bills is intentionally calculated as two independent sums:
+  // generated statement outstanding for statements delivered this month, plus
+  // current-cycle spend for this month's delivery dates with no statement yet.
+  const upcomingBills=calculateUpcomingBills(statements,activeCards,txns,thisMonth);
+  // Outstanding display is based on statement delivery month, never budget attribution.
+  // The second overview represents budgetMonth (the current statement-generation month).
+  const nextMonthUnpaid=dashboardOutstandingDisplayMode==='monthly'?monthlyOutstanding:historicalOutstanding;
   const previousBudgetMonth=(()=>{const d=new Date(`${budgetMonth}-02T12:00:00`);d.setMonth(d.getMonth()-1);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`})(); const nextBudgetPct=budgetMinor>0?nextBudgetSpend/budgetMinor*100:(nextBudgetSpend>0?Infinity:0); const nextFillBudgetPct=budgetMinor>0?(nextBudgetSpend>budgetMinor?budgetMinor/nextBudgetSpend*100:Math.min(100,nextBudgetPct)):(nextBudgetSpend>0?0:0); const nextExcessPct=nextBudgetSpend>budgetMinor&&nextBudgetSpend>0?(nextBudgetSpend-budgetMinor)/nextBudgetSpend*100:(budgetMinor===0&&nextBudgetSpend>0?100:0); 
   // Apply the billing-schedule default only when the user has never chosen
   // an overview slide. Once a preference exists, navigation and refresh must
@@ -689,6 +841,7 @@ function AppShell() {
     const isEdit=!!editTxn; const original=editTxn; const lockKey=`transaction:${original?.id??'new'}`;
     if(mutationLocksRef.current.has(lockKey)) return;
     mutationLocksRef.current.add(lockKey);
+    noteMutationStart();
     setError(''); setSyncState('syncing');
     const ownerId=status?.user_id?String(status.user_id):'';
     const optimisticId=isEdit?original!.id:-Date.now();
@@ -701,13 +854,13 @@ function AppShell() {
       if(!ownerId)throw new Error('Account identity is unavailable. Reconnect and sign in before saving.');
       if(isEdit&&original!.id<0)throw new Error('This transaction is still waiting to synchronize. Edit it after synchronization completes.');
       const record:LocalRecord<Txn>={ownerId,entity:'transaction',id:String(optimisticId),data:optimistic,updatedAt:Date.now(),syncState:'pending'};
-      // Persist locally first for both online and offline saves. The record and
-      // outbox operation commit atomically before the UI treats the save as complete.
-      await enqueueLocalMutation({ownerId,entity:'transaction',entityId:String(optimisticId),action:isEdit?'update':'create',payload:isEdit?{...data,id:original!.id}:{...data},record});
+      // Apply to the shared UI synchronously; IndexedDB persistence follows in
+      // the background save lifecycle and does not block route propagation.
       recalcTransactionSummaries(optimisticList);
-      void writeBootstrapCache({version:1,savedAt:Date.now(),data:{cards,transactions:optimisticList,apps,dashboard,payments,statements,settings:{monthly_budget_minor:budgetMinor,categories}}}).catch(()=>{});
-      setEditTxn(null); navigate('/transactions');
       setTxns(optimisticList);
+      setEditTxn(null); finishFormNavigation('/transactions');
+      await enqueueLocalMutation({ownerId,entity:'transaction',entityId:String(optimisticId),action:isEdit?'update':'create',payload:isEdit?{...data,id:original!.id}:{...data},previousData:isEdit?original:null,record});
+      void writeBootstrapCache({version:1,savedAt:Date.now(),data:{cards,transactions:optimisticList,apps,dashboard,payments,statements,settings:{monthly_budget_minor:budgetMinor,categories,outstanding_display_mode:outstandingDisplayMode,payment_allocation_policy:paymentAllocationPolicy,default_transaction_card_id:defaultTransactionCardId,default_transaction_payment_method:defaultTransactionPaymentMethod,default_transaction_upi_app_id:defaultTransactionUpiAppId}}}).catch(()=>{});
       setSyncState(navigator.onLine?'pending':'offline');
       if(file&&!navigator.onLine)notify('Transaction saved locally, but the selected receipt was not uploaded because you are offline. Reopen the transaction after synchronization and select the image again.','info');
       else if(removeAttachment&&!navigator.onLine)notify('Transaction saved locally. The existing receipt was kept because removal requires an internet connection.','info');
@@ -739,14 +892,14 @@ function AppShell() {
   };
   const deleteTransactionOptimistic=async(txn:Txn)=>{
     const ownerId=status?.user_id?String(status.user_id):'';
-    const next=txns.filter(t=>t.id!==txn.id);setBusy(true);setError('');setSyncState('syncing');
+    const next=txns.filter(t=>t.id!==txn.id);noteMutationStart();setBusy(true);setError('');setSyncState('syncing');
     try{
       if(!ownerId)throw new Error('Account identity is unavailable. Reconnect and sign in before deleting.');
       if(txn.id<0)throw new Error('This transaction is still waiting to synchronize. Wait until synchronization completes before deleting it.');
       const record:LocalRecord<Txn>={ownerId,entity:'transaction',id:String(txn.id),data:txn,updatedAt:Date.now(),syncState:'pending'};
-      await enqueueLocalMutation({ownerId,entity:'transaction',entityId:String(txn.id),action:'delete',payload:txn,record});
       recalcTransactionSummaries(next);setTxns(next);
-      void writeBootstrapCache({version:1,savedAt:Date.now(),data:{cards,transactions:next,apps,dashboard,payments,statements,settings:{monthly_budget_minor:budgetMinor,categories}}}).catch(()=>{});
+      await enqueueLocalMutation({ownerId,entity:'transaction',entityId:String(txn.id),action:'delete',payload:txn,previousData:txn,record});
+      void writeBootstrapCache({version:1,savedAt:Date.now(),data:{cards,transactions:next,apps,dashboard,payments,statements,settings:{monthly_budget_minor:budgetMinor,categories,outstanding_display_mode:outstandingDisplayMode,payment_allocation_policy:paymentAllocationPolicy,default_transaction_card_id:defaultTransactionCardId,default_transaction_payment_method:defaultTransactionPaymentMethod,default_transaction_upi_app_id:defaultTransactionUpiAppId}}}).catch(()=>{});
       setSyncState(navigator.onLine?'pending':'offline');
       notify(navigator.onLine?'Transaction deletion saved locally. Sync will continue in the background.':'Transaction deletion saved locally. It will sync when internet returns.','info');
       if(navigator.onLine){void (async()=>{try{await syncTransactionOutbox(ownerId);const remaining=await listOutboxOperations(ownerId);setSyncState(remaining.some(op=>op.entity==='transaction')?'pending':'synced');}catch(syncError){setSyncState('error');notify(`Deletion is saved locally; background synchronization will retry. ${(syncError as Error).message}`,'info');}})();}
@@ -754,74 +907,183 @@ function AppShell() {
     finally{setBusy(false)}
   };
   const saveCardOptimistic=async(data:any)=>{
-    const original=editCard; const lockKey=`card:${original?.id??'new'}`;
-    if(mutationLocksRef.current.has(lockKey)) return;
-    mutationLocksRef.current.add(lockKey); setError(''); setSyncState('syncing');
-    const tempId=original?.id??-Date.now(); const prior=original||null; const current=cards.find(c=>c.id===tempId);
+    const original=editCard;
+    const tempId=original?.id??-Date.now();
+    const lockKey=`card:${original?.id??'new'}`;
+    const current=cards.find(card=>card.id===tempId);
     const optimistic:Card={...(current||{} as Card),...(data as Partial<Card>),id:tempId,name:data.name,bank_name:data.bank_name,last4:data.last4,credit_limit_minor:data.credit_limit_minor,billing_day:data.billing_day,billing_rule:data.billing_rule,due_days:data.due_days,active:Number(data.active??1),current_minor:current?.current_minor||0,dues_minor:current?.dues_minor||0,cycle_start:current?.cycle_start,cycle_end:current?.cycle_end};
-    setCards(prev=>original?prev.map(c=>c.id===original.id?optimistic:c):[optimistic,...prev]);
-    if(original&&activeCard?.id===original.id)setActiveCard(optimistic);
-    setDashboard((prev:any)=>prev?{...prev,cards:original?(prev.cards||[]).map((c:Card)=>c.id===original.id?optimistic:c).filter((c:Card)=>c.active):[optimistic,...(prev.cards||[])].filter((c:Card)=>c.active)}:prev);
-    setEditCard(null); navigate('/cards');
-    try {
-      await request('cards',original?'PUT':'POST',original?{...data,id:original.id}:data);
-      try { await queryClient.invalidateQueries({queryKey:queryKeys.all});await loadData(); } catch { setSyncState(navigator.onLine?'error':'offline'); notify('Card saved. Refresh will retry in the background.','info'); }
-      notify(original?'Card updated':'Card added');
-    } catch(e) {
-      const message=(e as Error).message;
-      setCards(prev=>original?prev.map(c=>c.id===original.id?prior!:c):prev.filter(c=>c.id!==tempId));
-      if(original&&activeCard?.id===original.id)setActiveCard(prior);
-      setDashboard((prev:any)=>prev?{...prev,cards:original?(prev.cards||[]).map((c:Card)=>c.id===original.id?prior!:c):(prev.cards||[]).filter((c:Card)=>c.id!==tempId)}:prev);
-      setSyncState(navigator.onLine?'error':'offline'); setError(message); notify(`Could not save card. The optimistic change was reverted. ${message}`,'error');
-    } finally { mutationLocksRef.current.delete(lockKey); }
+    setEditCard(null);
+    await runOptimisticMutation({
+      lockKey,locks:mutationLocksRef.current,
+      onStart:()=>{noteMutationStart();setError('');setSyncState('syncing');},
+      applyOptimistic:()=>{
+        setCards(previous=>original?previous.map(card=>card.id===original.id?optimistic:card):[optimistic,...previous]);
+        if(original&&activeCard?.id===original.id)setActiveCard(optimistic);
+        setDashboard(previous=>previous?{...previous,cards:original?(previous.cards||[]).map((card:Card)=>card.id===original.id?optimistic:card).filter((card:Card)=>card.active):[optimistic,...(previous.cards||[])].filter((card:Card)=>card.active)}:previous);
+        finishFormNavigation('/cards');
+      },
+      persist:()=>request<{id?:number}>('cards',original?'PUT':'POST',original?{...data,id:original.id}:data),
+      reconcile:(savedCard)=>{
+        const persistedId=original?.id??Number(savedCard.id||0);
+        if(persistedId>0&&persistedId!==tempId){
+          const persisted={...optimistic,id:persistedId};
+          setCards(previous=>previous.map(card=>card.id===tempId?persisted:card));
+          setDashboard(previous=>previous?{...previous,cards:(previous.cards||[]).map((card:Card)=>card.id===tempId?persisted:card)}:previous);
+          if(activeCard?.id===tempId)setActiveCard(persisted);
+        }
+      },
+      rollback:()=>{
+        setCards(previous=>original?previous.map(card=>card.id===original.id?original:card):previous.filter(card=>card.id!==tempId));
+        if(original&&activeCard?.id===original.id)setActiveCard(original);
+        setDashboard(previous=>previous?{...previous,cards:original?(previous.cards||[]).map((card:Card)=>card.id===original.id?original:card):(previous.cards||[]).filter((card:Card)=>card.id!==tempId)}:previous);
+      },
+      onSuccess:()=>{setSyncState('synced');notify(original?'Card updated':'Card added');},
+      onError:error=>{const message=(error as Error).message||'Could not save card.';setSyncState(navigator.onLine?'error':'offline');setError(message);notify(`Could not save card. The optimistic change was reverted. ${message}`,'error');},
+    });
+  };
+  const applyPaymentProjection=(nextPayments:Payment[], nextStatements:Statement[]=ledgerStateRef.current.statements)=>{
+    const projection=projectPaymentAllocations(nextStatements,nextPayments,ledgerStateRef.current.settings.paymentAllocationPolicy);
+    commitLedgerPatch({
+      payments:projection.payments.filter(p=>!p.deleted_at),
+      deletedPayments:projection.payments.filter(p=>!!p.deleted_at),
+      statements:projection.statements,
+    });
   };
   const savePaymentOptimistic=async(data:any)=>{
-    const original=editPayment; const lockKey=`payment:${original?.id??'new'}`;
-    if(mutationLocksRef.current.has(lockKey)) return;
-    mutationLocksRef.current.add(lockKey);
-    const tempId=original?.id??-Date.now(); const card=cards.find(c=>c.id===Number(data.card_id));
+    const original=editPayment;
+    const lockKey='payment-ledger';
+    const tempId=original?.id??-Date.now();
+    const card=cards.find(item=>item.id===Number(data.card_id));
     const optimistic:Payment={id:tempId,card_id:Number(data.card_id),card_name:card?.name||'Card',amount_minor:Number(data.amount_minor||0),paid_at:String(data.paid_at||'').replace('T',' '),reference:String(data.reference||''),notes:String(data.notes||''),allocated_minor:original?.allocated_minor||0,unallocated_minor:original?.unallocated_minor||0,pending:true};
-    setPayments(prev=>original?prev.map(payment=>payment.id===original.id?optimistic:payment):[optimistic,...prev]);
-    setSyncState('syncing'); setError(''); setEditPayment(null); navigate('/payments');
-    try {
-      await request('payments',original?'PUT':'POST',original?{...data,id:original.id}:data);
-      try { await queryClient.invalidateQueries({queryKey:queryKeys.all});await loadData(); } catch { setSyncState(navigator.onLine?'error':'offline'); notify('Payment saved. Refresh will retry in the background.','info'); }
-      notify(original?'Payment updated':'Payment recorded; allocations are synchronized');
-    } catch(e) {
-      const message=(e as Error).message;
-      setPayments(prev=>original?prev.map(payment=>payment.id===original.id?original:payment):prev.filter(payment=>payment.id!==tempId));
-      setSyncState(navigator.onLine?'error':'offline'); setError(message);
-      notify(`Payment could not be saved. The optimistic change was reverted. ${message}`,'error');
-    } finally { mutationLocksRef.current.delete(lockKey); }
+    setEditPayment(null);
+    await runOptimisticMutation({
+      lockKey,locks:mutationLocksRef.current,
+      onStart:()=>{noteMutationStart();setSyncState('syncing');setError('');},
+      applyOptimistic:()=>{const current=ledgerStateRef.current;const next=original?current.payments.map(payment=>payment.id===original.id?optimistic:payment):[optimistic,...current.payments];applyPaymentProjection(next);finishFormNavigation('/payments');},
+      persist:()=>request<{id?:number}>('payments',original?'PUT':'POST',original?{...data,id:original.id}:data),
+      reconcile:saved=>{const persistedId=original?.id??Number(saved.id||0);if(persistedId>0){const current=ledgerStateRef.current;const next=current.payments.map(payment=>payment.id===tempId?{...payment,id:persistedId,pending:false}:payment);applyPaymentProjection(next);}},
+      rollback:()=>{const current=ledgerStateRef.current;const next=original?current.payments.map(payment=>payment.id===original.id?original:payment):current.payments.filter(payment=>payment.id!==tempId);applyPaymentProjection(next);},
+      onSuccess:()=>{setSyncState('synced');notify(original?'Payment updated':'Payment recorded; allocations are synchronized');},
+      onError:error=>{const message=(error as Error).message;setSyncState(navigator.onLine?'error':'offline');setError(message);notify(`Payment could not be saved. The optimistic change was reverted. ${message}`,'error');},
+    });
   };
   const deletePaymentOptimistic=async(payment:Payment)=>{
-    const previous=payment;setPayments(prev=>prev.filter(p=>p.id!==payment.id));setDeletedPayments(prev=>[{...payment,deleted_at:new Date().toISOString(),deleted_reason:'Deleted by user'},...prev]);setSyncState('syncing');setBusy(true);setError('');let committed=false;
-    try{await request('payments','DELETE',undefined,{id:String(payment.id)});committed=true;try{await queryClient.invalidateQueries({queryKey:queryKeys.all});await loadData()}catch{setSyncState(navigator.onLine?'error':'offline')}notify('Payment moved to Deleted Payments; bill allocations recalculated');}
-    catch(e){const message=(e as Error).message;if(!committed){setDeletedPayments(prev=>prev.filter(p=>p.id!==payment.id));setPayments(prev=>[...prev,previous].sort((a,b)=>b.paid_at.localeCompare(a.paid_at)||b.id-a.id));setSyncState(navigator.onLine?'error':'offline');setError(message);notify(`Could not delete payment. It was restored. ${message}`,'error')}else{setSyncState(navigator.onLine?'error':'offline');setError(`Payment was archived, but refresh failed: ${message}`);notify('Payment archived; refresh will retry.','info')}}
-    finally{setBusy(false)}
+    const lockKey='payment-ledger';
+    const deleted={...payment,deleted_at:new Date().toISOString(),deleted_reason:'Deleted by user'};
+    await runOptimisticMutation({
+      lockKey,locks:mutationLocksRef.current,
+      onStart:()=>{noteMutationStart();setSyncState('syncing');setError('');},
+      applyOptimistic:()=>{const current=ledgerStateRef.current;applyPaymentProjection(current.payments.filter(item=>item.id!==payment.id),current.statements);commitLedgerPatch({deletedPayments:[deleted,...current.deletedPayments.filter(item=>item.id!==payment.id)]});},
+      persist:()=>request('payments','DELETE',undefined,{id:String(payment.id)}),
+      rollback:()=>{const current=ledgerStateRef.current;applyPaymentProjection([...current.payments,payment].sort((a,b)=>b.paid_at.localeCompare(a.paid_at)||b.id-a.id));commitLedgerPatch({deletedPayments:current.deletedPayments.filter(item=>item.id!==payment.id)});},
+      onSuccess:()=>{setSyncState('synced');notify('Payment moved to Deleted Payments; bill allocations recalculated');},
+      onError:error=>{const message=(error as Error).message;setSyncState(navigator.onLine?'error':'offline');setError(message);notify(`Could not delete payment. It was restored. ${message}`,'error');},
+    });
   };
   const restorePaymentOptimistic=async(payment:Payment)=>{
-    setDeletedPayments(prev=>prev.filter(p=>p.id!==payment.id));setPayments(prev=>[{...payment,deleted_at:null,deleted_reason:''},...prev]);setSyncState('syncing');setBusy(true);setError('');let committed=false;
-    try{await request('payment-restore','POST',{id:payment.id});committed=true;try{await queryClient.invalidateQueries({queryKey:queryKeys.all});await loadData()}catch{setSyncState(navigator.onLine?'error':'offline')}notify('Payment restored and bill allocations recalculated');}
-    catch(e){const message=(e as Error).message;if(!committed){setPayments(prev=>prev.filter(p=>p.id!==payment.id));setDeletedPayments(prev=>[payment,...prev]);setSyncState(navigator.onLine?'error':'offline');setError(message);notify(`Could not restore payment. ${message}`,'error')}else{setSyncState(navigator.onLine?'error':'offline');notify('Payment restored; refresh will retry.','info')}}finally{setBusy(false)}
+    const lockKey='payment-ledger';
+    const restored={...payment,deleted_at:null,deleted_reason:''};
+    await runOptimisticMutation({
+      lockKey,locks:mutationLocksRef.current,
+      onStart:()=>{noteMutationStart();setSyncState('syncing');setError('');},
+      applyOptimistic:()=>{const current=ledgerStateRef.current;commitLedgerPatch({deletedPayments:current.deletedPayments.filter(item=>item.id!==payment.id)});applyPaymentProjection([restored,...current.payments]);},
+      persist:()=>request('payment-restore','POST',{id:payment.id}),
+      rollback:()=>{const current=ledgerStateRef.current;applyPaymentProjection(current.payments.filter(item=>item.id!==payment.id));commitLedgerPatch({deletedPayments:[payment,...current.deletedPayments.filter(item=>item.id!==payment.id)]});},
+      onSuccess:()=>{setSyncState('synced');notify('Payment restored and bill allocations recalculated');},
+      onError:error=>{const message=(error as Error).message;setSyncState(navigator.onLine?'error':'offline');setError(message);notify(`Could not restore payment. ${message}`,'error');},
+    });
   };
 
   const doInstall=async()=>{if(!installPrompt){notify('Open your browser menu and choose Install app or Add to Home screen.','info');return;}await installPrompt.prompt();await installPrompt.userChoice;setInstallPrompt(null)};
 
   const deleteCardFromRoute = (card:Card) => {
-    if (confirm(`Remove ${card.name}? Cards with transaction, statement or payment history will be archived instead of permanently deleted.`)) {
-      void perform(() => request('cards','DELETE',undefined,{id:String(card.id)}), 'Card removed or archived');
-    }
+    if (!confirm(`Remove ${card.name}? Cards with transaction, statement or payment history will be archived instead of permanently deleted.`)) return;
+    const wasActive=activeCard?.id===card.id;
+    void runOptimisticMutation({
+      lockKey:`card:${card.id}`,locks:mutationLocksRef.current,
+      onStart:()=>{noteMutationStart();setSyncState('syncing');setError('');},
+      applyOptimistic:()=>{
+        setCards(current=>current.filter(item=>item.id!==card.id));
+        setDashboard(current=>current?{...current,cards:(current.cards||[]).filter((item:Card)=>item.id!==card.id)}:current);
+        if(wasActive)setActiveCard(null);
+      },
+      persist:()=>request('cards','DELETE',undefined,{id:String(card.id)}),
+      rollback:()=>{
+        setCards(current=>current.some(item=>item.id===card.id)?current:[card,...current]);
+        setDashboard(current=>current?{...current,cards:(current.cards||[]).some((item:Card)=>item.id===card.id)?current.cards:[card,...(current.cards||[])]}:current);
+        if(wasActive)setActiveCard(card);
+      },
+      onSuccess:()=>{setSyncState('synced');notify('Card removed or archived');},
+      onError:error=>{const message=(error as Error).message||'Could not remove card.';setSyncState(navigator.onLine?'error':'offline');setError(message);notify(`Card removal failed. The previous data was restored. ${message}`,'error');},
+    });
   };
 
   const saveUpiApp = async (name:string, id?:number) => {
-    return perform(async () => {
-      if (id) await request('upi-apps','PUT',{id,name,active:apps.find(item=>item.id===id)?.active ?? 1});
-      else await request('upi-apps','POST',{name});
-    }, id ? 'UPI application updated' : 'UPI application added');
+    const original=id?ledgerStateRef.current.apps.find(item=>item.id===id):undefined;
+    const optimisticId=id??-Date.now();
+    const optimistic:AppItem={id:optimisticId,name,active:original?.active??1};
+    return runOptimisticMutation({
+      lockKey:`upi-app:${id??'new'}`,locks:mutationLocksRef.current,
+      onStart:()=>{noteMutationStart();setSyncState('syncing');setError('');},
+      applyOptimistic:()=>setApps(current=>id?current.map(item=>item.id===id?optimistic:item):[optimistic,...current]),
+      persist:()=>id?request('upi-apps','PUT',{id,name,active:original?.active??1}):request<{id:number}>('upi-apps','POST',{name}),
+      reconcile:result=>{if(!id&&Number(result?.id)>0)setApps(current=>current.map(item=>item.id===optimisticId?{...item,id:Number(result.id)}:item));},
+      rollback:()=>setApps(current=>id?current.map(item=>item.id===id?original!:item):current.filter(item=>item.id!==optimisticId)),
+      onSuccess:()=>{setSyncState('synced');notify(id?'UPI application updated':'UPI application added');},
+      onError:error=>{setSyncState(navigator.onLine?'error':'offline');notify(`UPI application could not be saved: ${(error as Error).message}`,'error');},
+    });
   };
   const deactivateUpiApp = (id:number) => {
-    void perform(() => request('upi-apps','DELETE',undefined,{id:String(id)}), 'UPI application deactivated');
+    const original=ledgerStateRef.current.apps.find(item=>item.id===id);if(!original)return;
+    void runOptimisticMutation({
+      lockKey:`upi-app:${id}`,locks:mutationLocksRef.current,
+      onStart:()=>{noteMutationStart();setSyncState('syncing');setError('');},
+      applyOptimistic:()=>setApps(current=>current.map(item=>item.id===id?{...item,active:0}:item)),
+      persist:()=>request('upi-apps','DELETE',undefined,{id:String(id)}),
+      rollback:()=>setApps(current=>current.map(item=>item.id===id?original:item)),
+      onSuccess:()=>{setSyncState('synced');notify('UPI application deactivated');},
+      onError:error=>{setSyncState(navigator.onLine?'error':'offline');notify(`UPI application could not be deactivated: ${(error as Error).message}`,'error');},
+    });
+  };
+
+  const saveBudgetSetting = async (amount:number) => mutateSetting('budget',amount,()=>request('settings','POST',{monthly_budget_minor:amount}));
+  const saveCategoriesSetting = async (next:string[]) => mutateSetting('categories',next,()=>request('settings','POST',{categories:next}));
+  const saveOutstandingDisplaySetting = async (value:'monthly'|'historical'|'both') => mutateSetting('outstanding-display',value,()=>request('settings','POST',{outstanding_display_mode:value}));
+  const savePaymentAllocationSetting = async (value:'all_fifo'|'generated_by_payment_date') => {
+    const previous=ledgerStateRef.current.settings.paymentAllocationPolicy;
+    return runOptimisticMutation({
+      lockKey:'setting:payment-allocation',locks:mutationLocksRef.current,
+      onStart:()=>{noteMutationStart();setSyncState('syncing');setError('');},
+      applyOptimistic:()=>{const current=ledgerStateRef.current;const projection=projectPaymentAllocations(current.statements,current.payments,value);commitLedgerPatch({settings:{...current.settings,paymentAllocationPolicy:value},payments:projection.payments.filter(item=>!item.deleted_at),deletedPayments:projection.payments.filter(item=>!!item.deleted_at),statements:projection.statements});},
+      persist:()=>request('settings','POST',{payment_allocation_policy:value,confirm_reallocation:true}),
+      rollback:()=>{const current=ledgerStateRef.current;const projection=projectPaymentAllocations(current.statements,current.payments,previous);commitLedgerPatch({settings:{...current.settings,paymentAllocationPolicy:previous},payments:projection.payments.filter(item=>!item.deleted_at),deletedPayments:projection.payments.filter(item=>!!item.deleted_at),statements:projection.statements});},
+      onSuccess:()=>{setSyncState('synced');notify('Payment allocations rebuilt using the selected policy');},
+      onError:error=>{setSyncState(navigator.onLine?'error':'offline');notify(`Payment allocation setting was reverted: ${(error as Error).message}`,'error');},
+    });
+  };
+  const saveDefaultTransactionCard = (value:number|null) => mutateSetting('default-transaction-card',value,()=>request('settings','POST',{default_transaction_card_id:value}));
+  const saveDefaultTransactionPaymentMethod = (value:'upi'|'online'|'swipe'|null) => mutateSetting('default-transaction-method',value,()=>request('settings','POST',{default_transaction_payment_method:value}));
+  const saveDefaultTransactionUpiApp = (value:number|null) => mutateSetting('default-transaction-app',value,()=>request('settings','POST',{default_transaction_upi_app_id:value}));
+
+  async function mutateSetting<T>(key:string,value:T,persist:()=>Promise<unknown>):Promise<boolean>{
+    const current=ledgerStateRef.current.settings;
+    const previous=key==='budget'?current.budgetMinor:key==='categories'?current.categories:key==='outstanding-display'?current.outstandingDisplayMode:key==='default-transaction-card'?current.defaultTransactionCardId:key==='default-transaction-method'?current.defaultTransactionPaymentMethod:key==='default-transaction-app'?current.defaultTransactionUpiAppId:undefined;
+    const apply=(next:T)=>{const latest=ledgerStateRef.current.settings;const settings=key==='budget'?{...latest,budgetMinor:next as number}:key==='categories'?{...latest,categories:next as string[]}:key==='outstanding-display'?{...latest,outstandingDisplayMode:next as 'monthly'|'historical'|'both'}:key==='default-transaction-card'?{...latest,defaultTransactionCardId:next as number|null}:key==='default-transaction-method'?{...latest,defaultTransactionPaymentMethod:next as 'upi'|'online'|'swipe'|null}:{...latest,defaultTransactionUpiAppId:next as number|null};commitLedgerPatch({settings});};
+    return runOptimisticMutation({lockKey:`setting:${key}`,locks:mutationLocksRef.current,onStart:()=>{noteMutationStart();setSyncState('syncing');setError('');},applyOptimistic:()=>apply(value),persist,reconcile:()=>{},rollback:()=>apply(previous as T),onSuccess:()=>{setSyncState('synced');},onError:error=>{setSyncState(navigator.onLine?'error':'offline');notify(`Setting could not be saved: ${(error as Error).message}`,'error');}});
+  }
+
+  const applyStatementAction = async(statement:Statement,operation:'confirm'|'lock'|'unlock',bankAmount?:number)=>{
+    const original=ledgerStateRef.current.statements.find(item=>item.id===statement.id)||statement;
+    const optimistic:Statement={...original,...(operation==='confirm'?{bank_amount_minor:bankAmount,confirmed_at:new Date().toISOString()}:{}),...(operation==='lock'?{is_locked:1}:{}),...(operation==='unlock'?{is_locked:0}:{})};
+    await runOptimisticMutation({
+      lockKey:`statement:${statement.id}`,locks:mutationLocksRef.current,
+      onStart:()=>{noteMutationStart();setSyncState('syncing');setError('');},
+      applyOptimistic:()=>{const current=ledgerStateRef.current;const next=current.statements.map(item=>item.id===statement.id?optimistic:item);const projection=projectPaymentAllocations(next,current.payments,current.settings.paymentAllocationPolicy);commitLedgerPatch({statements:projection.statements,payments:projection.payments.filter(item=>!item.deleted_at),deletedPayments:projection.payments.filter(item=>!!item.deleted_at)});},
+      persist:()=>request('statement-action','POST',{id:statement.id,operation,...(operation==='confirm'?{bank_amount_minor:bankAmount}:{})}),
+      rollback:()=>{const current=ledgerStateRef.current;const next=current.statements.map(item=>item.id===statement.id?original:item);const projection=projectPaymentAllocations(next,current.payments,current.settings.paymentAllocationPolicy);commitLedgerPatch({statements:projection.statements,payments:projection.payments.filter(item=>!item.deleted_at),deletedPayments:projection.payments.filter(item=>!!item.deleted_at)});},
+      onSuccess:()=>{setSyncState('synced');notify(operation==='confirm'?'Statement confirmed against bank statement':operation==='lock'?'Statement locked':'Statement unlocked');},
+      onError:error=>{setSyncState(navigator.onLine?'error':'offline');notify(`Statement change was reverted: ${(error as Error).message}`,'error');},
+    });
   };
 
   const editTransactionFromMenu = (txn: Txn) => {
@@ -838,15 +1100,19 @@ function AppShell() {
     if (!ownerId) { notify('Account identity is unavailable. Reconnect and sign in before deleting.', 'error'); return; }
     const previous = txns;
     const next = previous.filter(item => item.id !== txn.id);
+    noteMutationStart();
     try {
-      await enqueueLocalMutation({ ownerId, entity: 'transaction', entityId: String(txn.id), action: 'delete', payload: { id: txn.id } });
+      recalcTransactionSummaries(next);
       setTxns(next);
       setDashboard((current: any) => current ? { ...current, latest: (current.latest || []).filter((item: Txn) => item.id !== txn.id) } : current);
-      void writeBootstrapCache({ version: 1, savedAt: Date.now(), data: { cards, transactions: next, apps, dashboard, payments, statements, settings: { monthly_budget_minor: budgetMinor, categories } } }).catch(() => {});
+      await enqueueLocalMutation({ ownerId, entity: 'transaction', entityId: String(txn.id), action: 'delete', payload: txn, previousData: txn });
+      void writeBootstrapCache({ version: 1, savedAt: Date.now(), data: { cards, transactions: next, apps, dashboard, payments, statements, settings: { monthly_budget_minor: budgetMinor, categories, outstanding_display_mode: outstandingDisplayMode, payment_allocation_policy: paymentAllocationPolicy, default_transaction_card_id: defaultTransactionCardId, default_transaction_payment_method: defaultTransactionPaymentMethod, default_transaction_upi_app_id: defaultTransactionUpiAppId } } }).catch(() => {});
       setSyncState(navigator.onLine ? 'pending' : 'offline');
       notify(navigator.onLine ? 'Transaction deleted locally. Synchronization will continue in the background.' : 'Transaction deleted on this device. It will sync when internet returns.', 'info');
       if (navigator.onLine) void syncTransactionOutbox(ownerId).catch(error => notify(`Delete is queued; synchronization will retry. ${(error as Error).message}`, 'info'));
     } catch (error) {
+      setTxns(current=>current.some(item=>item.id===txn.id)?current:[txn,...current].sort((a,b)=>b.txn_at.localeCompare(a.txn_at)||b.id-a.id));
+      recalcTransactionSummaries(previous);
       notify(`Could not delete transaction: ${(error as Error).message}`, 'error');
     }
   };
@@ -871,11 +1137,11 @@ function AppShell() {
       ? { state: { backgroundLocation: location, returnTo } }
       : { state: { returnTo } });
   };
-  const dashboardViewProps = { onMakePaymentForCard: makePaymentFromDues, onViewCardDetails: viewCardFromDues, onEditCardFromDues: editCardFromDues, Activity, CalendarDays, ChevronDown, ChevronRight, CreditCard, Empty, Link, ModalLink, Plus, TxnRow, ...txnMenuProps, statements, activeCards, budgetMinor, budgetMonth, budgetPct, calendarMonthSpend, cards, cardsExpanded, currentSpend, dashboard, dashboardMoney, day, excessPct, fillBudgetPct, followingBudgetSpend, goTab, money, monthLabel, nextBudgetMonth, nextBudgetPct, nextBudgetSpend, nextExcessPct, nextFillBudgetPct, nextMonthUnpaid, overviewIndex, overviewTrackRef, previousBudgetMonth, previousDues, setActiveCard, setCardsExpanded, setCycle, setEditTxn, setOverviewIndex, setSummaryExpanded, summaryExpanded };
+  const dashboardViewProps = { upcomingBills, onMakePaymentForCard: makePaymentFromDues, onViewCardDetails: viewCardFromDues, onEditCardFromDues: editCardFromDues, Activity, CalendarDays, ChevronDown, ChevronRight, CreditCard, Empty, Link, ModalLink, Plus, TxnRow, ...txnMenuProps, statements, activeCards, budgetMinor, budgetMonth, budgetPct, previousCalendarMonthSpend, budgetCalendarMonthSpend, cards, cardsExpanded, currentSpend, dashboard, dashboardMoney, day, excessPct, fillBudgetPct, followingBudgetSpend, goTab, money, monthLabel, nextBudgetMonth, nextBudgetPct, nextBudgetSpend, nextExcessPct, nextFillBudgetPct, nextMonthUnpaid, monthlyOutstanding, priorOutstanding, historicalOutstanding, outstandingDisplayMode:dashboardOutstandingDisplayMode, overviewIndex, overviewTrackRef, previousBudgetMonth, previousDues, setActiveCard, setCardsExpanded, setCycle, setEditTxn, setOverviewIndex, setSummaryExpanded, summaryExpanded };
   const transactionsViewProps = { Empty, ModalLink, Plus, Search, SlidersHorizontal, TxnRow, ...txnMenuProps, X, cards, day, filterCount, filters, grouped, money, monthLabel, setActiveCard, setEditTxn, setFilters, setFiltersOpen, shownTxns, txns, request, notify, statements };
-  const cardViewProps = { Button, Check, ChevronDown, CreditCard, Empty, Modal, ModalLink, Pencil, Plus, Search, ShieldCheck, TxnRow, ...txnMenuProps, Wallet, X, activeCard, cardTxnQuery, currentEnd, currentStart, cycle, cycleSheetOpen, cycleTxns, day, groupedCycleTxns, minorToRupees, money, monthLabel, notify, perform, request, rupeesToMinor, selectedStatement, setActiveCard, setCardTxnQuery, setCycleSheetOpen, setEditTxn, shownCycleTxns };
+  const cardViewProps = { Button, Check, ChevronDown, CreditCard, Empty, Modal, ModalLink, Pencil, Plus, Search, ShieldCheck, TxnRow, ...txnMenuProps, Wallet, X, activeCard, cardTxnQuery, currentEnd, currentStart, cycle, cycleSheetOpen, cycleTxns, day, groupedCycleTxns, minorToRupees, money, monthLabel, notify, perform, request, onStatementAction:applyStatementAction, rupeesToMinor, selectedStatement, setActiveCard, setCardTxnQuery, setCycleSheetOpen, setEditTxn, shownCycleTxns };
   const paymentsViewProps = { Empty, Metric, ModalLink, Plus, RefreshCw, Trash2, RotateCcw, day, deletePaymentOptimistic, restorePaymentOptimistic, deletedPayments, money, payments, statements };
-  const settingsViewProps = { outstandingDisplayMode, setOutstandingDisplayMode, paymentAllocationPolicy, setPaymentAllocationPolicy, Modal, theme, setTheme, resolvedTheme, status, receiptStorageStatus, refreshReceiptStorageStatus, logOut, modalDisplayMode, setModalDisplayMode, Activity, Button, Check, Download, Field, ModalLink, Pencil, Plus, Trash2, Wallet, X, activeCards, apps, budgetEditing, budgetInput, budgetMinor, budgetPct, busy, categories, currentSpend, dashboardMoney, density, doInstall, editingAppId, editingAppName, editingCategory, editingCategoryName, goTab, inputClass, minorToRupees, navigate, newCategory, notify, perform, request, rupeesToMinor, setBudgetEditing, setBudgetInput, setCategories, setDensity, setEditingAppId, setEditingAppName, setEditingCategory, setEditingCategoryName, setNewCategory };
+  const settingsViewProps = { defaultTransactionCardId, defaultTransactionPaymentMethod, defaultTransactionUpiAppId, saveDefaultTransactionCard, saveDefaultTransactionPaymentMethod, saveDefaultTransactionUpiApp, outstandingDisplayMode, setOutstandingDisplayMode, paymentAllocationPolicy, setPaymentAllocationPolicy, Modal, theme, setTheme, resolvedTheme, status, receiptStorageStatus, refreshReceiptStorageStatus, logOut, modalDisplayMode, setModalDisplayMode, Activity, Button, Check, Download, Field, ModalLink, Pencil, Plus, Trash2, Wallet, X, activeCards, apps, budgetEditing, budgetInput, budgetMinor, budgetPct, busy, categories, currentSpend, dashboardMoney, density, doInstall, editingAppId, editingAppName, editingCategory, editingCategoryName, goTab, inputClass, minorToRupees, navigate, newCategory, notify, perform, request, saveBudgetSetting, saveCategoriesSetting, saveOutstandingDisplaySetting, savePaymentAllocationSetting, saveUpiApp, deactivateUpiApp, deleteCardFromRoute, rupeesToMinor, setBudgetEditing, setBudgetInput, setCategories, setDensity, setEditingAppId, setEditingAppName, setEditingCategory, setEditingCategoryName, setNewCategory };
 
   const editRouteMatch = location.pathname.match(/^\/transactions\/(\d+)\/edit$/);
   const routeEditTxn = editTxn || (editRouteMatch ? txns.find(item => item.id === Number(editRouteMatch[1])) ?? null : null);
@@ -891,12 +1157,12 @@ function AppShell() {
     settingsStorage: <StorageSettingsPage {...settingsViewProps} />,
     settingsAccount: <AccountSettingsPage {...settingsViewProps} />,
     settingsAbout: <AboutSettingsPage {...settingsViewProps} />,
-    cardCreate: <CardForm key="new-card" page initial={null} busy={busy} onClose={()=>closeRouteModal('/settings')} onSave={data=>void saveCardOptimistic(data)}/>,
-    cardEdit: <CardForm key={editCard?.id ?? 'edit-card-loading'} page initial={editCard} busy={busy} onClose={()=>closeRouteModal(editCard?`/cards/${editCard.id}`:'/settings')} onSave={data=>void saveCardOptimistic(data)}/>,
-    transactionCreate: <TxnForm key="new-transaction" page initial={null} cards={activeCards.filter(c=>c.id>0)} apps={apps} categories={categories} defaultCard={activeCard} busy={busy} receiptStorageStatus={receiptStorageStatus} onClose={()=>closeRouteModal(activeCard?`/cards/${activeCard.id}`:'/transactions')} onSave={saveTransaction}/>,
-    transactionEdit: <TxnForm key={routeEditTxn?.id ?? 'edit-transaction-loading'} page initial={routeEditTxn} cards={activeCards.filter(c=>c.id>0)} apps={apps} categories={categories} defaultCard={activeCard} busy={busy} receiptStorageStatus={receiptStorageStatus} onClose={()=>{const returnTo=(location.state as any)?.returnTo; if(backgroundLocation) closeRouteModal('/transactions'); else navigate(typeof returnTo==='string'&&returnTo.startsWith('/')?returnTo:'/transactions')}} onSave={saveTransaction}/>,
-    paymentCreate: <PaymentForm key="new-payment" page initial={null} cards={activeCards.filter(c=>c.id>0)} defaultCard={activeCard} statements={statements} busy={busy} onClose={()=>closeRouteModal('/payments')} onSave={data=>void savePaymentOptimistic(data)}/>,
-    paymentEdit: <PaymentForm key={editPayment?.id ?? 'edit-payment-loading'} page initial={editPayment} cards={activeCards.filter(c=>c.id>0)} defaultCard={activeCard} statements={statements} busy={busy} onClose={()=>closeRouteModal(editPayment?`/payments/${editPayment.id}`:'/payments')} onSave={data=>void savePaymentOptimistic(data)}/>,
+    cardCreate: <CardForm key="new-card" page initial={null} busy={busy} onClose={()=>finishFormNavigation('/settings')} onSave={data=>void saveCardOptimistic(data)}/>,
+    cardEdit: <CardForm key={editCard?.id ?? 'edit-card-loading'} page initial={editCard} busy={busy} onClose={()=>finishFormNavigation(editCard?`/cards/${editCard.id}`:'/settings')} onSave={data=>void saveCardOptimistic(data)}/>,
+    transactionCreate: <TxnForm key="new-transaction" page initial={null} cards={activeCards.filter(c=>c.id>0)} apps={apps} categories={categories} defaultCard={activeCard} preferredCardId={defaultTransactionCardId} lastUsedCardId={lastUsedTransactionCardId} preferredPaymentMethod={defaultTransactionPaymentMethod} lastUsedPaymentMethod={lastUsedTransactionPaymentMethod} preferredUpiAppId={defaultTransactionUpiAppId} lastUsedUpiAppId={lastUsedTransactionUpiAppId} onRememberLastUsed={rememberLastUsed} busy={busy} receiptStorageStatus={receiptStorageStatus} onClose={()=>finishFormNavigation(activeCard?`/cards/${activeCard.id}`:'/transactions')} onSave={saveTransaction}/>,
+    transactionEdit: <TxnForm key={routeEditTxn?.id ?? 'edit-transaction-loading'} page initial={routeEditTxn} cards={activeCards.filter(c=>c.id>0)} apps={apps} categories={categories} defaultCard={activeCard} preferredCardId={defaultTransactionCardId} lastUsedCardId={lastUsedTransactionCardId} preferredPaymentMethod={defaultTransactionPaymentMethod} lastUsedPaymentMethod={lastUsedTransactionPaymentMethod} preferredUpiAppId={defaultTransactionUpiAppId} lastUsedUpiAppId={lastUsedTransactionUpiAppId} onRememberLastUsed={rememberLastUsed} busy={busy} receiptStorageStatus={receiptStorageStatus} onClose={()=>{const returnTo=(location.state as any)?.returnTo; if(backgroundLocation) closeRouteModal('/transactions'); else navigate(typeof returnTo==='string'&&returnTo.startsWith('/')?returnTo:'/transactions')}} onSave={saveTransaction}/>,
+    paymentCreate: <PaymentForm key="new-payment" page initial={null} cards={activeCards.filter(c=>c.id>0)} defaultCard={activeCard} preferredCardId={null} lastUsedCardId={null} statements={statements} busy={busy} onClose={()=>finishFormNavigation(activeCard?`/cards/${activeCard.id}`:'/payments')} onSave={data=>void savePaymentOptimistic(data)}/>,
+    paymentEdit: <PaymentForm key={editPayment?.id ?? 'edit-payment-loading'} page initial={editPayment} cards={activeCards.filter(c=>c.id>0)} defaultCard={activeCard} preferredCardId={null} lastUsedCardId={null} statements={statements} busy={busy} onClose={()=>finishFormNavigation(editPayment?`/payments/${editPayment.id}`:'/payments')} onSave={data=>void savePaymentOptimistic(data)}/>,
   };
 
   if(loading) return <div className="min-h-dvh bg-neutral-950 p-5 text-neutral-100"><div className="mx-auto flex min-h-[70dvh] max-w-md flex-col justify-center gap-4"><div className="h-12 w-12 animate-pulse rounded-2xl bg-violet-600/70"/><div className="h-5 w-40 animate-pulse rounded bg-neutral-800"/><div className="h-4 w-56 animate-pulse rounded bg-neutral-900"/><div className="mt-4 h-28 animate-pulse rounded-3xl bg-neutral-900"/></div></div>;
@@ -1029,15 +1295,35 @@ function CardForm({initial,busy,onClose,onSave,page=false}:{initial:Card|null;bu
   </form></Modal>;
 }
 
-function TxnForm({initial,cards,apps,categories,defaultCard,busy,receiptStorageStatus,onClose,onSave,page=false}:{initial:Txn|null;cards:Card[];apps:AppItem[];categories:string[];defaultCard:Card|null;busy:boolean;receiptStorageStatus:ReceiptStorageStatus;onClose:()=>void;onSave:(data:any,file:File|null,removeAttachment?:boolean)=>void;page?:boolean}) {
+function TxnForm({initial,cards,apps,categories,defaultCard,preferredCardId,lastUsedCardId,preferredPaymentMethod,lastUsedPaymentMethod,preferredUpiAppId,lastUsedUpiAppId,onRememberLastUsed,busy,receiptStorageStatus,onClose,onSave,page=false}:{initial:Txn|null;cards:Card[];apps:AppItem[];categories:string[];defaultCard:Card|null;preferredCardId:number|null;lastUsedCardId:number|null;preferredPaymentMethod:'upi'|'online'|'swipe'|null;lastUsedPaymentMethod:'upi'|'online'|'swipe'|null;preferredUpiAppId:number|null;lastUsedUpiAppId:number|null;onRememberLastUsed:(key:'transaction-card'|'transaction-method'|'transaction-app',value:number|string)=>void;busy:boolean;receiptStorageStatus:ReceiptStorageStatus;onClose:()=>void;onSave:(data:any,file:File|null,removeAttachment?:boolean)=>void;page?:boolean}) {
   const now=dateTimeLocal();
   // Always seed settlement date from the saved settlement date, falling back to the
   // transaction date. Same-date transactions start checked; different dates stay unchecked.
   const initialTxnDate=(initial?.txn_at||now).slice(0,10);
   const initialSettlementDate=(initial?.settlement_date||'').slice(0,10)||initialTxnDate;
-  const [v,setV]=useState({card_id:String(initial?.card_id||defaultCard?.id||cards[0]?.id||''),amount:initial?minorToRupees(initial.amount_minor):'',txn_at:dateTimeLocal(initial?.txn_at),settlement_date:initialSettlementDate,sameSettlement:initial?initialSettlementDate===initialTxnDate:true,payment_method:initial?.payment_method||'upi',upi_app_id:String(initial?.upi_app_id||apps.find(a=>a.active)?.id||''),particular:initial?.particular||'',notes:initial?.notes||'',category:initial?.category||'',tags:initial?.tags||''});
+  const validCard=(id:number|null|undefined)=>id!=null&&cards.some(card=>card.id===id);
+  const prefilledCardId=validCard(preferredCardId)?preferredCardId:validCard(lastUsedCardId)?lastUsedCardId:defaultCard?.id||cards[0]?.id||'';
+  const validApp=(id:number|null|undefined)=>id!=null&&apps.some(app=>app.active&&app.id===id);
+  const prefilledMethod=preferredPaymentMethod||lastUsedPaymentMethod||'upi';
+  const prefilledAppId=validApp(preferredUpiAppId)?preferredUpiAppId:validApp(lastUsedUpiAppId)?lastUsedUpiAppId:apps.find(a=>a.active)?.id||'';
+  const [v,setV]=useState({card_id:String(initial?.card_id||prefilledCardId),amount:initial?minorToRupees(initial.amount_minor):'',txn_at:dateTimeLocal(initial?.txn_at),settlement_date:initialSettlementDate,sameSettlement:initial?initialSettlementDate===initialTxnDate:true,payment_method:initial?.payment_method||prefilledMethod,upi_app_id:String(initial?.upi_app_id||prefilledAppId),particular:initial?.particular||'',notes:initial?.notes||'',category:initial?.category||'',tags:initial?.tags||''});
   const [file,setFile]=useState<File|null>(null);const [removeExistingAttachment,setRemoveExistingAttachment]=useState(false);const [receiptPreviewOpen,setReceiptPreviewOpen]=useState(false);const [moreOpen,setMoreOpen]=useState(false);const moreOptionsSnapshot=useRef<{v:typeof v;file:File|null;removeExistingAttachment:boolean}|null>(null);const openMoreOptions=()=>{moreOptionsSnapshot.current={v:{...v},file,removeExistingAttachment};setMoreOpen(true)};const cancelMoreOptions=()=>{const snapshot=moreOptionsSnapshot.current;if(snapshot){setV(snapshot.v);setFile(snapshot.file);setRemoveExistingAttachment(snapshot.removeExistingAttachment)}moreOptionsSnapshot.current=null;setMoreOpen(false)};const finishMoreOptions=()=>{moreOptionsSnapshot.current=null;setMoreOpen(false)};const [categoryPickerOpen,setCategoryPickerOpen]=useState(false);const [upiPickerOpen,setUpiPickerOpen]=useState(false);const [cardPickerOpen,setCardPickerOpen]=useState(false);const [methodPickerOpen,setMethodPickerOpen]=useState(false);const [upiSearch,setUpiSearch]=useState('');const [cardSearch,setCardSearch]=useState('');
-  const update=(key:string,value:any)=>setV(prev=>({...prev,[key]:value}));
+  const manualCardSelection=useRef(false);const manualMethodSelection=useRef(false);const manualAppSelection=useRef(false);
+  const cardsKey=cards.map(card=>card.id).join(',');
+  const update=(key:string,value:any)=>{if(key==='card_id'){manualCardSelection.current=true;if(!initial&&Number(value)>0)onRememberLastUsed('transaction-card',Number(value));}if(key==='payment_method'){manualMethodSelection.current=true;if(!initial&&['upi','online','swipe'].includes(String(value)))onRememberLastUsed('transaction-method',String(value));}if(key==='upi_app_id'){manualAppSelection.current=true;if(!initial&&Number(value)>0)onRememberLastUsed('transaction-app',Number(value));}setV(prev=>({...prev,[key]:value}));};
+  useEffect(()=>{
+    if(initial)return;
+    const nextCard=String(validCard(preferredCardId)?preferredCardId:validCard(lastUsedCardId)?lastUsedCardId:defaultCard?.id||cards[0]?.id||'');
+    const nextMethod=preferredPaymentMethod||lastUsedPaymentMethod||'upi';
+    setV(previous=>{
+      const cardId=manualCardSelection.current?previous.card_id:nextCard;
+      const paymentMethod=manualMethodSelection.current?previous.payment_method:nextMethod;
+      if(previous.card_id===cardId&&previous.payment_method===paymentMethod)return previous;
+      return {...previous,card_id:cardId,payment_method:paymentMethod};
+    });
+  },[initial,preferredCardId,lastUsedCardId,preferredPaymentMethod,lastUsedPaymentMethod,defaultCard?.id,cardsKey]);
+  const appsKey=apps.filter(app=>app.active).map(app=>app.id).join(',');
+  useEffect(()=>{if(initial||manualAppSelection.current)return;const nextApp=String(validApp(preferredUpiAppId)?preferredUpiAppId:validApp(lastUsedUpiAppId)?lastUsedUpiAppId:apps.find(app=>app.active)?.id||'');setV(previous=>previous.upi_app_id===nextApp?previous:{...previous,upi_app_id:nextApp});},[initial,preferredUpiAppId,lastUsedUpiAppId,appsKey]);
   const selectedCard=cards.find(c=>String(c.id)===v.card_id);const selectedApp=apps.find(a=>String(a.id)===v.upi_app_id);
   const setTxnDate=(date:string)=>setV(prev=>({...prev,txn_at:`${date}T${prev.txn_at.slice(11,16)}`,settlement_date:prev.sameSettlement?date:prev.settlement_date}));
   const setTxnTime=(time:string)=>update('txn_at',`${v.txn_at.slice(0,10)}T${time}`);
@@ -1079,15 +1365,15 @@ function TxnForm({initial,cards,apps,categories,defaultCard,busy,receiptStorageS
         {receiptStorageStatus.state!=='available'&&<p role="status" className="receipt-storage-warning rounded-lg border p-3 text-xs leading-5">{receiptStorageStatus.message} Receipt image upload is unavailable until storage is configured and reachable. Check Settings → Receipt storage.</p>}
       </section>
       </div><div className="receipt-more-options-footer"><div className="grid grid-cols-2 gap-2"><Button type="button" variant="secondary" className="w-full" onClick={cancelMoreOptions}>Cancel</Button><Button type="button" className="w-full" onClick={finishMoreOptions}>Done</Button></div></div></div></Modal>}
-    {cardPickerOpen&&<Modal title="Choose credit card" onClose={()=>setCardPickerOpen(false)}><div className="space-y-3"><input className={inputClass} placeholder="Search cards" aria-label="Search credit cards" value={cardSearch} onChange={e=>setCardSearch(e.target.value)}/><div className="max-h-[55dvh] space-y-1 overflow-y-auto">{cards.filter(c=>`${c.name} ${c.bank_name} ${c.last4}`.toLowerCase().includes(cardSearch.toLowerCase())).map(c=><button type="button" key={c.id} onClick={()=>{update('card_id',String(c.id));setCardPickerOpen(false);setCardSearch('')}} className={`flex w-full items-center gap-3 rounded-xl border p-3 text-left ${v.card_id===String(c.id)?'border-violet-500 bg-violet-500/10':'border-neutral-800 bg-neutral-900'}`}><CreditCard size={19} className="text-violet-300"/><span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold">{c.name}</span><span className="block truncate text-xs text-neutral-500">{c.bank_name}{c.last4?` · •••• ${c.last4}`:''}</span></span>{v.card_id===String(c.id)&&<Check size={17} className="text-violet-300"/>}</button>)}{cards.filter(c=>`${c.name} ${c.bank_name} ${c.last4}`.toLowerCase().includes(cardSearch.toLowerCase())).length===0&&<p className="p-3 text-sm text-neutral-500">No matching cards.</p>}</div></div></Modal>}
+    {cardPickerOpen&&<Modal title="Choose credit card" onClose={()=>setCardPickerOpen(false)} adaptivePicker><div className="picker-dialog-content"><input className={inputClass} placeholder="Search cards" aria-label="Search credit cards" value={cardSearch} onChange={e=>setCardSearch(e.target.value)}/><div className="picker-option-list space-y-1">{cards.filter(c=>`${c.name} ${c.bank_name} ${c.last4}`.toLowerCase().includes(cardSearch.toLowerCase())).map(c=><button type="button" key={c.id} onClick={()=>{update('card_id',String(c.id));setCardPickerOpen(false);setCardSearch('')}} className={`flex w-full items-center gap-3 rounded-xl border p-3 text-left ${v.card_id===String(c.id)?'border-violet-500 bg-violet-500/10':'border-neutral-800 bg-neutral-900'}`}><CreditCard size={19} className="text-violet-300"/><span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold">{c.name}</span><span className="block truncate text-xs text-neutral-500">{c.bank_name}{c.last4?` · •••• ${c.last4}`:''}</span></span>{v.card_id===String(c.id)&&<Check size={17} className="text-violet-300"/>}</button>)}{cards.filter(c=>`${c.name} ${c.bank_name} ${c.last4}`.toLowerCase().includes(cardSearch.toLowerCase())).length===0&&<p className="p-3 text-sm text-neutral-500">No matching cards.</p>}</div></div></Modal>}
     {methodPickerOpen&&<Modal title="Payment method" onClose={()=>setMethodPickerOpen(false)}><div className="space-y-2">{(['upi','online','swipe'] as const).map(method=><button type="button" key={method} onClick={()=>{update('payment_method',method);setMethodPickerOpen(false)}} className={`flex w-full items-center gap-3 rounded-xl border p-3 text-left ${v.payment_method===method?'border-violet-500 bg-violet-500/10':'border-neutral-800 bg-neutral-900'}`}>{methodIcon(method)}<span className="flex-1 text-sm font-semibold">{methodLabel(method)}</span>{v.payment_method===method&&<Check size={17} className="text-violet-300"/>}</button>)}</div></Modal>}
-    {upiPickerOpen&&<Modal title="Choose UPI application" onClose={()=>setUpiPickerOpen(false)}><div className="space-y-3"><input autoFocus={false} className={inputClass} placeholder="Search apps" aria-label="Search UPI applications" value={upiSearch} onChange={e=>setUpiSearch(e.target.value)}/><div className="max-h-[50dvh] space-y-1 overflow-y-auto">{apps.filter(a=>a.active&&a.name.toLowerCase().includes(upiSearch.toLowerCase())).map(a=><button type="button" key={a.id} onClick={()=>{update('upi_app_id',String(a.id));setUpiPickerOpen(false);setUpiSearch('')}} className={`flex w-full items-center justify-between rounded-xl border p-3 text-left ${v.upi_app_id===String(a.id)?'border-violet-500 bg-violet-500/10':'border-neutral-800 bg-neutral-900'}`}><span className="text-sm font-medium">{a.name}</span>{v.upi_app_id===String(a.id)&&<Check size={17} className="text-violet-300"/>}</button>)}{apps.filter(a=>a.active&&a.name.toLowerCase().includes(upiSearch.toLowerCase())).length===0&&<p className="p-3 text-sm text-neutral-500">No matching apps.</p>}</div><p className="text-center text-xs text-neutral-500">Manage application names in Settings → UPI applications.</p></div></Modal>}
+    {upiPickerOpen&&<Modal title="Choose UPI application" onClose={()=>setUpiPickerOpen(false)}><div className="space-y-3"><input autoFocus={false} className={inputClass} placeholder="Search apps" aria-label="Search UPI applications" value={upiSearch} onChange={e=>setUpiSearch(e.target.value)}/><div className="max-h-[50dvh] space-y-1 overflow-y-auto">{apps.filter(a=>a.active&&a.name.toLowerCase().includes(upiSearch.toLowerCase())).map(a=><button type="button" key={a.id} onClick={()=>{update('upi_app_id',String(a.id));setUpiPickerOpen(false);setUpiSearch('')}} className={`flex w-full items-center gap-3 rounded-xl border p-3 text-left transition ${v.upi_app_id===String(a.id)?'border-violet-500 bg-violet-500/10':'border-neutral-800 bg-neutral-900 hover:border-neutral-700'}`}><Smartphone size={19} className={`shrink-0 ${v.upi_app_id===String(a.id)?'text-violet-300':'text-neutral-400'}`}/><span className="min-w-0 flex-1 text-sm font-medium">{a.name}</span>{v.upi_app_id===String(a.id)&&<Check size={17} className="shrink-0 text-violet-300"/>}</button>)}{apps.filter(a=>a.active&&a.name.toLowerCase().includes(upiSearch.toLowerCase())).length===0&&<p className="p-3 text-sm text-neutral-500">No matching apps.</p>}</div><p className="text-center text-xs text-neutral-500">Manage application names in Settings → UPI applications.</p></div></Modal>}
     {categoryPickerOpen&&<Modal title="Choose category" onClose={()=>setCategoryPickerOpen(false)}><div className="space-y-1"><button type="button" onClick={()=>{update('category','');setCategoryPickerOpen(false)}} className={`flex w-full items-center justify-between rounded-xl border p-3 text-left ${!v.category?'border-violet-500 bg-violet-500/10':'border-neutral-800 bg-neutral-900'}`}><span>No category</span>{!v.category&&<Check size={17}/>}</button>{categories.map(c=><button type="button" key={c} onClick={()=>{update('category',c);setCategoryPickerOpen(false)}} className={`flex w-full items-center justify-between rounded-xl border p-3 text-left ${v.category===c?'border-violet-500 bg-violet-500/10':'border-neutral-800 bg-neutral-900'}`}><span>{c}</span>{v.category===c&&<Check size={17} className="text-violet-300"/>}</button>)}</div></Modal>}
   </div>;
 }
 
-function PaymentForm({initial,cards,defaultCard,statements,busy,onClose,onSave,page=false}:{initial:Payment|null;cards:Card[];defaultCard:Card|null;statements:Statement[];busy:boolean;onClose:()=>void;onSave:(data:any)=>void;page?:boolean}) {
- const initialDateTime=initial?dateTimeLocal(initial.paid_at):dateTimeLocal();const suggestedAmount=(cardId:string)=>minorToRupees(statements.filter(s=>s.card_id===Number(cardId)).reduce((total,s)=>total+Math.max(0,s.outstanding_minor),0));const initialCardId=String(initial?.card_id||defaultCard?.id||cards[0]?.id||'');const amountEdited=useRef(Boolean(initial));const [v,setV]=useState({card_id:initialCardId,amount:initial?minorToRupees(initial.amount_minor):suggestedAmount(initialCardId),paid_date:initialDateTime.slice(0,10),paid_time:initialDateTime.slice(11,16),reference:initial?.reference||'',notes:initial?.notes||''});const update=(k:string,x:any)=>setV(p=>({...p,[k]:x}));const updateCard=(cardId:string)=>setV(p=>({...p,card_id:cardId,...(!amountEdited.current&&!initial?{amount:suggestedAmount(cardId)}:{})}));useEffect(()=>{if(!initial&&!amountEdited.current)setV(p=>({...p,amount:suggestedAmount(p.card_id)}));},[statements]);
+function PaymentForm({initial,cards,defaultCard,preferredCardId,lastUsedCardId,statements,busy,onClose,onSave,page=false}:{initial:Payment|null;cards:Card[];defaultCard:Card|null;preferredCardId:number|null;lastUsedCardId:number|null;statements:Statement[];busy:boolean;onClose:()=>void;onSave:(data:any)=>void;page?:boolean}) {
+ const initialDateTime=initial?dateTimeLocal(initial.paid_at):dateTimeLocal();const suggestedAmount=(cardId:string)=>minorToRupees(statements.filter(s=>s.card_id===Number(cardId)).reduce((total,s)=>total+Math.max(0,s.outstanding_minor),0));const validCard=(id:number|null|undefined)=>id!=null&&cards.some(card=>card.id===id);const preferredId=validCard(preferredCardId)?preferredCardId:validCard(lastUsedCardId)?lastUsedCardId:defaultCard?.id||cards[0]?.id||'';const initialCardId=String(initial?.card_id||preferredId);const amountEdited=useRef(Boolean(initial));const manualCardSelection=useRef(false);const cardsKey=cards.map(card=>card.id).join(',');const [v,setV]=useState({card_id:initialCardId,amount:initial?minorToRupees(initial.amount_minor):suggestedAmount(initialCardId),paid_date:initialDateTime.slice(0,10),paid_time:initialDateTime.slice(11,16),reference:initial?.reference||'',notes:initial?.notes||''});const update=(k:string,x:any)=>setV(p=>({...p,[k]:x}));const updateCard=(cardId:string)=>{manualCardSelection.current=true;setV(p=>({...p,card_id:cardId,...(!amountEdited.current&&!initial?{amount:suggestedAmount(cardId)}:{})}));};useEffect(()=>{if(initial)return;const nextCard=String(validCard(preferredCardId)?preferredCardId:validCard(lastUsedCardId)?lastUsedCardId:defaultCard?.id||cards[0]?.id||'');setV(p=>{const cardId=manualCardSelection.current?p.card_id:nextCard;const amount=!amountEdited.current?suggestedAmount(cardId):p.amount;if(p.card_id===cardId&&p.amount===amount)return p;return {...p,card_id:cardId,amount};});},[initial,preferredCardId,lastUsedCardId,defaultCard?.id,cardsKey]);const selectedSuggestedAmount=suggestedAmount(v.card_id);useEffect(()=>{if(!initial&&!amountEdited.current)setV(p=>p.amount===selectedSuggestedAmount?p:{...p,amount:selectedSuggestedAmount});},[initial,selectedSuggestedAmount]);
  return <Modal title={initial?'Edit bill payment':'Record bill payment'} onClose={onClose} inline={page}><form className="payment-form space-y-4" onSubmit={e=>{e.preventDefault();onSave({...(initial?{id:initial.id}:{}),card_id:Number(v.card_id),amount_minor:rupeesToMinor(v.amount),paid_at:toSqlDateTime(`${v.paid_date}T${v.paid_time}`),reference:v.reference,notes:v.notes})}}><Field label="Credit card" required><SelectionControl title="Credit card" value={v.card_id} onChange={value=>updateCard(value)} options={cards.map(c=>({value:String(c.id),label:`${c.name} · ${c.bank_name}`}))}/></Field><Field label="Payment amount (₹)" required><input type="number" min="0.01" step="0.01" inputMode="decimal" required className={`${inputClass} text-xl font-bold`} value={v.amount} onChange={e=>{amountEdited.current=true;update('amount',e.target.value)}} placeholder="0.00"/></Field><div className="grid grid-cols-2 gap-3"><Field label="Payment date" required><input type="date" required className={inputClass} value={v.paid_date} onChange={e=>update('paid_date',e.target.value)}/></Field><Field label="Payment time" required><input type="time" required className={inputClass} value={v.paid_time} onChange={e=>update('paid_time',e.target.value)}/></Field></div><Field label="Reference (optional)"><input className={inputClass} value={v.reference} onChange={e=>update('reference',e.target.value)} placeholder="Bank reference / UTR"/></Field><Field label="Notes (optional)"><input className={inputClass} value={v.notes} onChange={e=>update('notes',e.target.value)} placeholder="Payment details"/></Field><p className="payment-allocation-note rounded-2xl bg-amber-950/60 p-3 text-xs leading-5 text-amber-200">Payment is allocated to oldest outstanding statements first. Bill payments reduce dues; they do not increase expense totals.</p><div className="flex gap-2"><Button type="submit" disabled={busy||!cards.length} className="flex-1">{busy?'Saving…':initial?'Save changes':'Record payment'}</Button><Button variant="secondary" onClick={onClose}>Cancel</Button></div></form></Modal>;
 }
 function TxnRow({txn,card,to,onNavigate,stripeIndex=0,detailsMode='modal',onEditTxn,onDeleteTxn,onCopyTxn,onViewTxn}:{txn:Txn;card?:Card;to:string;onNavigate?:()=>void;stripeIndex?:number;detailsMode?:ModalDisplayMode;onEditTxn?:(txn:Txn)=>void;onDeleteTxn?:(txn:Txn)=>void;onCopyTxn?:(txn:Txn)=>void;onViewTxn?:(txn:Txn)=>void}) {

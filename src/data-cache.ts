@@ -8,7 +8,7 @@ export type BootstrapSnapshot = {
     dashboard: unknown;
     payments: unknown[];
     statements: unknown[];
-    settings: { monthly_budget_minor: number | string; categories?: string[] };
+    settings: { monthly_budget_minor: number | string; categories?: string[]; outstanding_display_mode?: 'monthly' | 'historical' | 'both'; payment_allocation_policy?: 'all_fifo' | 'generated_by_payment_date'; default_transaction_card_id?: number | null; default_transaction_payment_method?: 'upi' | 'online' | 'swipe' | null; default_transaction_upi_app_id?: number | null };
   };
 };
 
@@ -36,6 +36,8 @@ export type OutboxOperation<T = unknown> = {
   entityId: string;
   action: 'create' | 'update' | 'delete';
   payload: T;
+  /** Previous server-confirmed value used to roll back a rejected optimistic mutation. */
+  previousData?: T | null;
   status: OutboxStatus;
   createdAt: number;
   updatedAt: number;
@@ -214,6 +216,7 @@ export async function enqueueLocalMutation<T>(input: {
   entityId: string;
   action: OutboxOperation<T>['action'];
   payload: T;
+  previousData?: T | null;
   record?: LocalRecord;
   dependencies?: string[];
 }): Promise<OutboxOperation<T>> {
@@ -227,6 +230,7 @@ export async function enqueueLocalMutation<T>(input: {
     entityId: input.entityId,
     action: input.action,
     payload: input.payload,
+    previousData: input.previousData,
     status: 'pending',
     createdAt: now,
     updatedAt: now,

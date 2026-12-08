@@ -16,7 +16,9 @@
     "test:billing": "node scripts/test-billing.mjs",
     "db:migrate:apply": "node scripts/migrate-db.mjs --apply",
     "dev:webpack": "next dev --webpack --hostname 0.0.0.0",
-    "build:webpack": "next build --webpack"
+    "build:webpack": "next build --webpack",
+    "test:mutations": "node scripts/test-mutation-coordinator.mjs",
+    "test:form-preferences": "node scripts/test-form-selection-preferences.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1169.0",

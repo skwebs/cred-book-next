@@ -30,6 +30,18 @@ export function isCurrentMonthCycle(cycle, selectedMonth) {
   return cycle.start.slice(0, 7) === selectedMonth;
 }
 
+/** Resolve the transaction cycle whose statement is delivered on deliveryDate. */
+export function cycleForDeliveryDate(card, deliveryDate) {
+  const date = String(deliveryDate || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    throw new TypeError('Invalid bill delivery date.');
+  }
+  const previous = new Date(`${date}T00:00:00Z`);
+  previous.setUTCDate(previous.getUTCDate() - 1);
+  const cycle = cycleFor(card, previous.toISOString().slice(0, 10));
+  return cycle.statement_date === date ? cycle : null;
+}
+
 /**
  * Calculate statement-ledger totals for the dashboard.
  * Billed is the immutable face value of statements generated in selectedMonth.
@@ -57,6 +69,36 @@ export function calculateStatementTotals(statements, selectedMonth, today) {
   return { billedMinor, outstandingMinor };
 }
 
+/**
+ * Split unpaid statement balances by their effective generation/delivery month.
+ * Monthly is limited to selectedMonth; prior includes every earlier generated
+ * statement still outstanding; historical is their non-overlapping sum.
+ */
+export function calculateOutstandingBreakdown(statements, selectedMonth, today) {
+  let monthlyOutstandingMinor = 0;
+  let priorOutstandingMinor = 0;
+
+  for (const statement of statements) {
+    const statementDate = String(statement.statement_date || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(statementDate) || statementDate > today) continue;
+
+    const outstanding = Number(statement.outstanding_minor ?? 0);
+    if (!Number.isSafeInteger(outstanding) || outstanding < 0) {
+      throw new TypeError(`Invalid statement outstanding amount for statement ${statement.id ?? 'unknown'}.`);
+    }
+
+    const statementMonth = statementDate.slice(0, 7);
+    if (statementMonth === selectedMonth) monthlyOutstandingMinor += outstanding;
+    else if (statementMonth < selectedMonth) priorOutstandingMinor += outstanding;
+  }
+
+  return {
+    monthlyOutstandingMinor,
+    priorOutstandingMinor,
+    historicalOutstandingMinor: monthlyOutstandingMinor + priorOutstandingMinor,
+  };
+}
+
 /** Select the month used for budget attribution without changing the canonical cycle. */
 export function budgetAttributionDate(cycle, card) {
   return card?.budget_attribution === 'due' ? cycle.due_date : cycle.statement_date;
@@ -65,3 +107,85 @@ export function budgetAttributionDate(cycle, card) {
 export function isBudgetAttributedToMonth(cycle, card, selectedMonth) {
   return String(budgetAttributionDate(cycle, card)).slice(0, 7) === selectedMonth;
 }
+
+
+/**
+ * Resolve the amount shown for a cycle in Upcoming Bills. A generated
+ * statement contributes only its remaining payable balance; a cycle without
+ * a statement contributes its accumulated expenses. Never add both values.
+ */
+export function upcomingBillAmountMinor(statement, cycleTransactions = []) {
+  if (statement) {
+    const outstanding = Number(statement.outstanding_minor ?? 0);
+    if (!Number.isSafeInteger(outstanding) || outstanding < 0) {
+      throw new TypeError(`Invalid statement outstanding amount for statement ${statement.id ?? 'unknown'}.`);
+    }
+    return outstanding;
+  }
+
+  return cycleTransactions.reduce((total, transaction) => {
+    const amount = Number(transaction.amount_minor ?? 0);
+    if (!Number.isSafeInteger(amount)) {
+      throw new TypeError(`Invalid transaction amount for transaction ${transaction.id ?? 'unknown'}.`);
+    }
+    return total + amount;
+  }, 0);
+}
+/**
+ * Build Upcoming Bills as two independent sums for a calendar month:
+ * (1) remaining billed amounts for statements delivered in the month; and
+ * (2) current-cycle spend for delivery dates in the month that have no
+ * generated statement yet. Generated statements are selected by statement_date,
+ * not by attempting to match their cycle boundaries to a live cycle.
+ */
+export function calculateUpcomingBills(statements, cards, transactions, selectedMonth) {
+  const items = [];
+  const monthStatements = (statements || []).filter(statement =>
+    String(statement.statement_date || '').slice(0, 7) === selectedMonth
+  );
+
+  for (const statement of monthStatements) {
+    const card = (cards || []).find(item => Number(item.id) === Number(statement.card_id));
+    const amountMinor = Number(statement.outstanding_minor ?? 0);
+    if (!card || !Number.isSafeInteger(amountMinor) || amountMinor <= 0) continue;
+    items.push({
+      card,
+      deliveryDate: String(statement.statement_date).slice(0, 10),
+      dueDate: String(statement.due_date || '').slice(0, 10),
+      amountMinor,
+      cycleStart: String(statement.cycle_start || '').slice(0, 10),
+      cycleEnd: String(statement.cycle_end || '').slice(0, 10),
+      source: 'generated',
+    });
+  }
+
+  for (const card of cards || []) {
+    for (let day = 1; day <= 31; day++) {
+      const deliveryDate = `${selectedMonth}-${String(day).padStart(2, '0')}`;
+      const parsed = new Date(`${deliveryDate}T00:00:00Z`);
+      if (parsed.toISOString().slice(0, 10) !== deliveryDate) continue;
+      const cycle = cycleForDeliveryDate(card, deliveryDate);
+      if (!cycle) continue;
+
+      // A statement delivered on this date is already included in the first sum.
+      const alreadyGenerated = monthStatements.some(statement =>
+        Number(statement.card_id) === Number(card.id) &&
+        String(statement.statement_date || '').slice(0, 10) === deliveryDate
+      );
+      if (alreadyGenerated) continue;
+
+      const cycleTransactions = (transactions || []).filter(transaction =>
+        Number(transaction.card_id) === Number(card.id) &&
+        String(transaction.settlement_date || '').slice(0, 10) >= cycle.start &&
+        String(transaction.settlement_date || '').slice(0, 10) <= cycle.end
+      );
+      const amountMinor = upcomingBillAmountMinor(null, cycleTransactions);
+      if (amountMinor > 0) items.push({
+        card, deliveryDate, amountMinor, cycleStart: cycle.start, cycleEnd: cycle.end, source: 'pending',
+      });
+    }
+  }
+
+  return items.sort((a, b) => a.deliveryDate.localeCompare(b.deliveryDate) || a.card.name.localeCompare(b.card.name));
+}
+

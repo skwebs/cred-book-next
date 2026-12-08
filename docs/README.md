@@ -12,3 +12,4 @@
 Other feature documents in this folder record the implementation decisions and fixes made against earlier project snapshots. They are retained as historical context and regression requirements. They are **not** authoritative instructions for framework setup, package versions, build commands, or current Next.js APIs.
 
 For framework, package, build, routing, and Tailwind questions, follow the current migration document and version-matched official documentation. Do not copy old Vite, React Router migration, Tailwind v3, Pages Router, `next lint`, or legacy Middleware examples into the current application.
+- [Phase 4 — Verification and Hardening](PHASE-4-VERIFICATION-AND-HARDENING.md)
