@@ -294,6 +294,7 @@ function AppShell() {
   const routeElement = useRoutes([
     { path: '/', element: <Navigate to="/dashboard" replace /> },
     { path: '/dashboard', element: <Suspense fallback={<RouteLoading variant="dashboard" />}><DashboardPage /></Suspense> },
+    { path: '/dashboard/dues/:cardId', element: <Suspense fallback={<RouteLoading variant="dashboard" />}><DashboardPage /></Suspense> },
     { path: '/cards', element: <Suspense fallback={<RouteLoading variant="cards" />}><CardsPage /></Suspense> },
     { path: '/cards/new', element: <Suspense fallback={<RouteLoading variant="form" />}><CardCreatePage /></Suspense> },
     { path: '/cards/:cardId/edit', element: <Suspense fallback={<RouteLoading variant="form" />}><CardEditPage /></Suspense> },
@@ -352,8 +353,12 @@ function AppShell() {
   const closeRouteModal = (fallback: string) => backgroundLocation ? navigate(-1) : navigate(fallback);
   const finishFormNavigation = (fallback: string) => {
     const returnTo = (location.state as { returnTo?: unknown } | null)?.returnTo;
-    if (backgroundLocation) navigate(-1);
-    else if (typeof returnTo === 'string' && returnTo.startsWith('/')) navigate(returnTo);
+    // A form opened from a route-level modal (for example Dashboard Dues)
+    // must return to its declared parent route, not the previous history entry.
+    // The previous entry may still be /dashboard/dues/:cardId and would reopen
+    // the Dues Details modal over the form or create a navigation loop.
+    if (typeof returnTo === 'string' && returnTo.startsWith('/')) navigate(returnTo, { replace: true });
+    else if (backgroundLocation) navigate(-1);
     else navigate(fallback);
   };
   const [status,setStatus]=useState<Status|null>(null); const [receiptStorageStatus,setReceiptStorageStatus]=useState<ReceiptStorageStatus>({state:'checking',configured:false,reachable:false,message:'Checking receipt storage configuration…'}); const statusRef=useRef<Status|null>(null); const [loading,setLoading]=useState(true); const [error,setError]=useState(''); const [syncState,setSyncState]=useState<'syncing'|'synced'|'pending'|'offline'|'error'>('syncing'); const [dataReady,setDataReady]=useState(false); const lastSyncRef=useRef(0); const [toast,setToast]=useState<{message:string;kind:'success'|'error'|'info'}|null>(null);
@@ -1124,7 +1129,20 @@ function AppShell() {
   const txnMenuProps = { detailsMode: modalDisplayMode, onEditTxn: editTransactionFromMenu, onDeleteTxn: deleteTransactionFromMenu, onCopyTxn: copyTransactionFromMenu, onViewTxn: (txn: Txn) => { const openAsModal = modalDisplayMode === 'modal'; navigate(`/transactions/${txn.id}`, openAsModal ? { state: { backgroundLocation: location } } : undefined); } };
   const makePaymentFromDues = (card: Card) => {
     setActiveCard(card);
-    navigate('/payments/new', modalDisplayMode === 'modal' ? { state: { backgroundLocation: location } } : undefined);
+    setEditPayment(null);
+
+    // Treat the current screen as the parent in the card workflow stack.
+    // From a Dues Details route this keeps that modal mounted underneath the
+    // payment modal; from the Dues context menu it keeps Dashboard underneath.
+    // PaymentForm closes/saves with navigate(-1), restoring the actual parent
+    // entry (including its card and statementId) without hard-coded return URLs.
+    navigate('/payments/new', {
+      state: {
+        backgroundLocation: location,
+        source: 'dashboard-dues',
+        cardId: card.id,
+      },
+    });
   };
   const viewCardFromDues = (card: Card) => {
     setActiveCard(card);
@@ -1137,7 +1155,17 @@ function AppShell() {
       ? { state: { backgroundLocation: location, returnTo } }
       : { state: { returnTo } });
   };
-  const dashboardViewProps = { upcomingBills, onMakePaymentForCard: makePaymentFromDues, onViewCardDetails: viewCardFromDues, onEditCardFromDues: editCardFromDues, Activity, CalendarDays, ChevronDown, ChevronRight, CreditCard, Empty, Link, ModalLink, Plus, TxnRow, ...txnMenuProps, statements, activeCards, budgetMinor, budgetMonth, budgetPct, previousCalendarMonthSpend, budgetCalendarMonthSpend, cards, cardsExpanded, currentSpend, dashboard, dashboardMoney, day, excessPct, fillBudgetPct, followingBudgetSpend, goTab, money, monthLabel, nextBudgetMonth, nextBudgetPct, nextBudgetSpend, nextExcessPct, nextFillBudgetPct, nextMonthUnpaid, monthlyOutstanding, priorOutstanding, historicalOutstanding, outstandingDisplayMode:dashboardOutstandingDisplayMode, overviewIndex, overviewTrackRef, previousBudgetMonth, previousDues, setActiveCard, setCardsExpanded, setCycle, setEditTxn, setOverviewIndex, setSummaryExpanded, summaryExpanded };
+  // When a payment modal is opened from Dues Details, Dashboard is rendered
+  // at the Dues route as the payment modal's background. Resolve dues params
+  // from that background location so the parent Dues modal remains mounted.
+  // For direct context-menu launches, the background is simply /dashboard.
+  const dashboardContextLocation = modalPath === '/payments/new'
+    && backgroundLocation?.pathname.match(/^\/dashboard\/dues\/\d+\/?$/)
+    ? backgroundLocation
+    : location;
+  const duesRouteMatch = dashboardContextLocation.pathname.match(/^\/dashboard\/dues\/(\d+)\/?$/);
+  const duesRouteStatementMatch = new URLSearchParams(dashboardContextLocation.search).get('statementId');
+  const dashboardViewProps = { upcomingBills, onMakePaymentForCard: makePaymentFromDues, onViewCardDetails: viewCardFromDues, onEditCardFromDues: editCardFromDues, duesDetailsOpen: Boolean(duesRouteMatch), duesRouteCardId: duesRouteMatch ? Number(duesRouteMatch[1]) : null, duesRouteStatementId: duesRouteStatementMatch && /^\d+$/.test(duesRouteStatementMatch) ? Number(duesRouteStatementMatch) : null, onCloseDuesDetails: () => { if (backgroundLocation) navigate(-1); else navigate('/dashboard', { replace: true }); }, Activity, CalendarDays, ChevronDown, ChevronRight, CreditCard, Empty, Link, ModalLink, Plus, TxnRow, ...txnMenuProps, statements, activeCards, budgetMinor, budgetMonth, budgetPct, previousCalendarMonthSpend, budgetCalendarMonthSpend, cards, cardsExpanded, currentSpend, dashboard, dashboardMoney, day, excessPct, fillBudgetPct, followingBudgetSpend, goTab, money, monthLabel, nextBudgetMonth, nextBudgetPct, nextBudgetSpend, nextExcessPct, nextFillBudgetPct, nextMonthUnpaid, monthlyOutstanding, priorOutstanding, historicalOutstanding, outstandingDisplayMode:dashboardOutstandingDisplayMode, overviewIndex, overviewTrackRef, previousBudgetMonth, previousDues, setActiveCard, setCardsExpanded, setCycle, setEditTxn, setOverviewIndex, setSummaryExpanded, summaryExpanded };
   const transactionsViewProps = { Empty, ModalLink, Plus, Search, SlidersHorizontal, TxnRow, ...txnMenuProps, X, cards, day, filterCount, filters, grouped, money, monthLabel, setActiveCard, setEditTxn, setFilters, setFiltersOpen, shownTxns, txns, request, notify, statements };
   const cardViewProps = { Button, Check, ChevronDown, CreditCard, Empty, Modal, ModalLink, Pencil, Plus, Search, ShieldCheck, TxnRow, ...txnMenuProps, Wallet, X, activeCard, cardTxnQuery, currentEnd, currentStart, cycle, cycleSheetOpen, cycleTxns, day, groupedCycleTxns, minorToRupees, money, monthLabel, notify, perform, request, onStatementAction:applyStatementAction, rupeesToMinor, selectedStatement, setActiveCard, setCardTxnQuery, setCycleSheetOpen, setEditTxn, shownCycleTxns };
   const paymentsViewProps = { Empty, Metric, ModalLink, Plus, RefreshCw, Trash2, RotateCcw, day, deletePaymentOptimistic, restorePaymentOptimistic, deletedPayments, money, payments, statements };
@@ -1184,7 +1212,7 @@ function AppShell() {
 
       <AppRouteContextProvider value={{pages: routePages, txns, paymentsData: payments, deletedPaymentsData: deletedPayments, restorePayment: (payment:Payment)=>void restorePaymentOptimistic(payment), cardsData: cards, dataReady, deletePayment: (payment:Payment)=>void deletePaymentOptimistic(payment), deleteTransaction: (txn:Txn)=>void deleteTransactionOptimistic(txn), removeTransactionAttachment, deleteCard: (card:Card)=>deleteCardFromRoute(card), appsData: apps, saveUpiApp, deactivateUpiApp} satisfies AppRouteContext}>
         <RouteErrorBoundary key={`route-${location.pathname}`}>{routeElement}</RouteErrorBoundary>
-        {isModalRoute && modalRouteElement && <div className="route-modal-backdrop fixed inset-0 z-80 flex items-end justify-center overflow-hidden bg-black/65 backdrop-blur-sm sm:items-center sm:p-5" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) { if (isSyntheticTransactionBackground) navigate('/transactions', { replace: true }); else navigate(-1); } }}>
+        {isModalRoute && modalRouteElement && <div className="route-modal-backdrop fixed inset-0 z-[110] flex items-end justify-center overflow-hidden bg-black/65 backdrop-blur-sm sm:items-center sm:p-5" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) { if (isSyntheticTransactionBackground) navigate('/transactions', { replace: true }); else navigate(-1); } }}>
           <div className="route-modal-surface w-full max-w-2xl max-h-[calc(100dvh-env(safe-area-inset-top))] overflow-hidden rounded-t-[1.75rem] border border-neutral-800 bg-neutral-950 shadow-none sm:max-h-[90dvh] sm:rounded-3xl" role="dialog" aria-modal="true" onMouseDown={event => event.stopPropagation()}>
             <RouteErrorBoundary key={`modal-${location.pathname}`}>{modalRouteElement}</RouteErrorBoundary>
           </div>
@@ -1400,7 +1428,7 @@ function TxnRow({txn,card,to,onNavigate,stripeIndex=0,detailsMode='modal',onEdit
     <div className="relative">
     <ModalLink to={to} modal={detailsMode !== 'full-page'} onClick={event=>{if(longPressed.current){event.preventDefault();longPressed.current=false;return;}onNavigate?.();}} onContextMenu={event=>{event.preventDefault();openMenu(event.clientX,event.clientY);}} onTouchStart={event=>{longPressed.current=false;const touch=event.touches[0];const x=touch.clientX,y=touch.clientY;clearPress();pressTimer.current=window.setTimeout(()=>{longPressed.current=true;openMenu(x,y);},520);}} onTouchMove={clearPress} onTouchEnd={clearPress} className={`txn-row ${stripeIndex % 2 === 1 ? "txn-row-even" : "txn-row-odd"} flex w-full items-center gap-2 border-b border-neutral-800 px-2.5 py-2 pr-10 text-left last:border-b-0 hover:bg-neutral-800/50`}>
       <div className="txn-date-badge flex h-10.5 w-10.5 shrink-0 flex-col items-center justify-center rounded-lg"><span className="text-lg font-bold leading-5 tabular-nums">{dateDay}</span><span className="text-[10px] font-semibold leading-3 tracking-wide">{dateMonth}</span></div>
-      <div className="min-w-0 flex-1"><div className="flex min-w-0 items-center justify-between gap-2"><span className="min-w-0 truncate text-[13px] font-semibold text-neutral-100">{txn.particular}</span><span className="shrink-0 text-[13px] font-bold tabular-nums text-neutral-100">{money(txn.amount_minor)}</span></div><div className="txn-meta-divider my-1 h-px w-full"/><div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px] leading-4 text-neutral-400"><span>{time}</span><span aria-hidden="true">·</span><span className="max-w-36 truncate">{txn.card_name}</span><span className="txn-method-label rounded px-1 py-px font-medium">{method}</span>{txn.payment_method==='upi'&&txn.upi_app_name&&<span className="max-w-20 truncate">{txn.upi_app_name}</span>}{txn.has_attachment===1&&<Paperclip size={11} className="shrink-0" aria-label="Attachment"/>}</div></div>
+      <div className="min-w-0 flex-1"><div className="flex min-w-0 items-center justify-between gap-2"><span className="min-w-0 truncate text-[13px] font-semibold text-neutral-100">{txn.particular}</span><span className="shrink-0 text-[13px] font-bold tabular-nums text-neutral-100">{money(txn.amount_minor)}</span></div><div className="txn-meta-divider my-1 h-px w-full"/><div className="txn-meta-line flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px] leading-4 text-neutral-400"><span className="shrink-0">{time}</span><span className="shrink-0" aria-hidden="true">·</span><span className="min-w-0 max-w-36 shrink truncate">{txn.card_name}</span><span className="txn-method-label shrink-0 rounded px-1 py-px font-medium">{method}</span>{txn.payment_method==='upi'&&txn.upi_app_name&&<span className="min-w-0 max-w-20 shrink truncate">{txn.upi_app_name}</span>}{txn.has_attachment===1&&<Paperclip size={11} className="shrink-0" aria-label="Attachment"/>}</div></div>
     </ModalLink>
     <button type="button" aria-label={`More actions for ${txn.particular}`} title="More actions" onClick={event=>{event.preventDefault();event.stopPropagation();const rect=(event.currentTarget as HTMLButtonElement).getBoundingClientRect();openMenu(rect.right-8,rect.bottom+4);}} className="txn-context-trigger absolute right-1 top-1/2 flex h-9 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-700 hover:text-neutral-100 focus-visible:text-neutral-100"><MoreHorizontal size={19}/></button>
     </div>
