@@ -117,7 +117,9 @@ async function allocatePayment(paymentId,cardId,amount,paidAt,client: InstanceTy
 }
 async function rebalanceCardPayments(cardId){const client=await db().connect();try{await client.query('BEGIN');await client.query('DELETE FROM payment_allocations WHERE payment_id IN (SELECT id FROM bill_payments WHERE card_id=$1)',[cardId]);const ps=(await client.query('SELECT id,amount_minor,paid_at::text paid_at FROM bill_payments WHERE card_id=$1 AND deleted_at IS NULL ORDER BY paid_at,id',[cardId])).rows;for(const p of ps)await allocatePayment(p.id,cardId,minor(p.amount_minor),p.paid_at,client);await client.query('COMMIT');}catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}}
 async function ensurePaymentAllocationPolicy(){if(paymentAllocationPolicyReady)return;const client=await db().connect();try{await client.query('BEGIN');await client.query('SELECT pg_advisory_xact_lock($1)',[2026111701]);const current=(await client.query("SELECT setting_value FROM app_settings WHERE setting_key='payment_allocation_policy_version' FOR UPDATE")).rows[0]?.setting_value;if(current!=='2'){const cards=(await client.query('SELECT id FROM credit_cards ORDER BY id')).rows;for(const card of cards)await rebalanceCardPayments(Number(card.id));await client.query("INSERT INTO app_settings(setting_key,setting_value) VALUES('payment_allocation_policy_version','2') ON CONFLICT(setting_key) DO UPDATE SET setting_value=EXCLUDED.setting_value,updated_at=CURRENT_TIMESTAMP");}await client.query('COMMIT');paymentAllocationPolicyReady=true;}catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}}
-async function ensureStatements(cardId: number | null = null){const cards=await rows(`SELECT * FROM credit_cards WHERE active=TRUE ${cardId?'AND id=$1':''}`,cardId?[cardId]:[]);const today=new Date().toLocaleDateString('en-CA',{timeZone:process.env.APP_TIME_ZONE||'Asia/Kolkata'});for(const c of cards){let changed=false;const first=(await rows('SELECT MIN(settlement_date)::text first_date FROM transactions WHERE card_id=$1',[c.id]))[0]?.first_date;if(first){let cursor=cycleFor(c,first).start;for(let i=0;i<240;i++){const cy=cycleFor(c,cursor);if(cy.end>=today)break;const total=minor((await rows('SELECT COALESCE(SUM(amount_minor),0)::bigint amount FROM transactions WHERE card_id=$1 AND settlement_date BETWEEN $2 AND $3',[c.id,cy.start,cy.end]))[0].amount);if(total>0){const ins=await db().query(`INSERT INTO statements(card_id,cycle_start,cycle_end,statement_date,due_date,amount_minor) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(card_id,cycle_start,cycle_end) DO NOTHING`,[c.id,cy.start,cy.end,cy.statement_date,cy.due_date,total]);if(ins.rowCount)changed=true;const upd=await db().query(`UPDATE statements SET amount_minor=$4,confirmed_at=NULL WHERE card_id=$1 AND cycle_start=$2 AND cycle_end=$3 AND is_locked=FALSE AND amount_minor<>$4`,[c.id,cy.start,cy.end,total]);if(upd.rowCount)changed=true;}const nextCursor=new Date(`${cy.end}T00:00:00Z`);nextCursor.setUTCDate(nextCursor.getUTCDate()+1);cursor=nextCursor.toISOString().slice(0,10);}}
+async function ensureStatements(cardId: number | null = null){const cards=await rows(`SELECT * FROM credit_cards WHERE active=TRUE ${cardId?'AND id=$1':''}`,cardId?[cardId]:[]);const today=new Date().toLocaleDateString('en-CA',{timeZone:process.env.APP_TIME_ZONE||'Asia/Kolkata'});for(const c of cards){let changed=false;const first=(await rows('SELECT MIN(settlement_date)::text first_date FROM transactions WHERE card_id=$1',[c.id]))[0]?.first_date;if(first){let cursor=cycleFor(c,first).start;for(let i=0;i<240;i++){const cy=cycleFor(c,cursor);if(cy.end>=today)break;const total=minor((await rows('SELECT COALESCE(SUM(amount_minor),0)::bigint amount FROM transactions WHERE card_id=$1 AND settlement_date BETWEEN $2 AND $3',[c.id,cy.start,cy.end]))[0].amount);// Every completed billing cycle gets a statement, including zero-value cycles.
+      // Without this row the card summary falls back to an older paid statement.
+      const ins=await db().query(`INSERT INTO statements(card_id,cycle_start,cycle_end,statement_date,due_date,amount_minor) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(card_id,cycle_start,cycle_end) DO NOTHING`,[c.id,cy.start,cy.end,cy.statement_date,cy.due_date,total]);if(ins.rowCount)changed=true;const upd=await db().query(`UPDATE statements SET amount_minor=$4,confirmed_at=NULL WHERE card_id=$1 AND cycle_start=$2 AND cycle_end=$3 AND is_locked=FALSE AND amount_minor<>$4`,[c.id,cy.start,cy.end,total]);if(upd.rowCount)changed=true;const nextCursor=new Date(`${cy.end}T00:00:00Z`);nextCursor.setUTCDate(nextCursor.getUTCDate()+1);cursor=nextCursor.toISOString().slice(0,10);}}
     const reconciled=await db().query(`UPDATE statements s SET amount_minor=COALESCE((SELECT SUM(t.amount_minor) FROM transactions t WHERE t.card_id=s.card_id AND t.settlement_date BETWEEN s.cycle_start AND s.cycle_end),0),confirmed_at=NULL WHERE s.card_id=$1 AND s.is_locked=FALSE AND s.amount_minor<>COALESCE((SELECT SUM(t.amount_minor) FROM transactions t WHERE t.card_id=s.card_id AND t.settlement_date BETWEEN s.cycle_start AND s.cycle_end),0)`,[c.id]);if(reconciled.rowCount)changed=true;
     // Older app versions could create a statement with correct cycle dates but
     // stale statement_date/due_date. INSERT ... ON CONFLICT DO NOTHING does not
@@ -167,10 +169,18 @@ async function dashboard(){
     const latestStatement=cardStatements[0];
     // A statement delivered on the active cycle's start date is the generated bill for this cycle.
     const currentCycleStatement=cardStatements.find(s=>String(s.statement_date).slice(0,10)===cy.start);
-    // Use the latest fully-paid statement that has a real allocated payment date.
-    // A newer zero-value/no-payment statement must not hide the actual paid date.
-    const fullyPaidStatement=cardStatements.find(s=>minor(s.bill_amount_minor??s.amount_minor)>0&&minor(s.outstanding_minor)===0&&s.fully_paid_at);
-    const fullyPaidAt=fullyPaidStatement?.fully_paid_at??null;
+    // The statement delivered at the active cycle's start is the card-list
+    // summary statement. Prefer it over older statements, including when its
+    // amount is zero, so an older paid bill cannot leak into this cycle's UI.
+    const summaryStatement=currentCycleStatement??latestStatement;
+    const summaryStatementAmount=summaryStatement
+      ? minor(summaryStatement.bill_amount_minor??summaryStatement.amount_minor)
+      : 0;
+    // Only expose a payment date belonging to the statement represented by
+    // the summary. Never borrow a paid date from an older billing cycle.
+    const fullyPaidAt=summaryStatementAmount>0&&minor(summaryStatement?.outstanding_minor)===0
+      ? summaryStatement?.fully_paid_at??null
+      : null;
     let duesStatus='no_dues';
     let duesStatusDays=0;
     if(openStatements.length){
@@ -187,11 +197,14 @@ async function dashboard(){
         duesStatus='due';
         duesStatusDays=difference;
       }
-    }else if(latestStatement&&minor(latestStatement.bill_amount_minor??latestStatement.amount_minor)>0&&minor(latestStatement.outstanding_minor)===0){
+    }else if(summaryStatement&&summaryStatementAmount>0&&minor(summaryStatement.outstanding_minor)===0){
       duesStatus='fully_paid';
     }
-    const duesDisplay=dues>0?dues:latestStatement?minor(latestStatement.bill_amount_minor??latestStatement.amount_minor):0;
-    activeCards.push({...c,current_minor:cur,dues_minor:dues,dues_display_minor:duesDisplay,dues_status:duesStatus,dues_status_days:duesStatusDays,fully_paid_at:fullyPaidAt,current_cycle_statement_generated:Boolean(currentCycleStatement),cycle_start:cy.start,cycle_end:cy.end});
+    // Outstanding balances across statements remain visible. When there are
+    // no outstanding dues, show the active-cycle statement amount (including
+    // an explicit zero-value statement) rather than a stale historical bill.
+    const duesDisplay=dues>0?dues:summaryStatementAmount;
+    activeCards.push({...c,current_minor:cur,dues_minor:dues,dues_display_minor:duesDisplay,dues_status:duesStatus,dues_status_days:duesStatusDays,fully_paid_at:fullyPaidAt,current_cycle_statement_generated:Boolean(currentCycleStatement),current_cycle_statement_amount_minor:currentCycleStatement?minor(currentCycleStatement.bill_amount_minor??currentCycleStatement.amount_minor):null,cycle_start:cy.start,cycle_end:cy.end});
   }
   // X is the full face value of every statement generated in the selected month,
   // including statements whose due date falls in the following month.

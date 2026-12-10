@@ -27,8 +27,35 @@ function duesStatusLabel(card: RouteCard) {
 
 function CardRow({card,onOpen,onEdit,onDelete}:{card:RouteCard;onOpen:string;onEdit:string;onDelete:()=>void}) {
   const status = duesStatusLabel(card);
-  // Border reflects the actual outstanding balance, never the displayed bill face value.
-  const dueAmountMinor = Number(card.dues_minor ?? 0);
-  const borderColor = dueAmountMinor > 0 ? 'card-list-border-due' : 'card-list-border-paid';
-  return <article className={`card-list-shell rounded-2xl border ${borderColor} bg-neutral-900 p-3`}><div className="flex items-center gap-3"><Link to={onOpen} state={{cardOrigin:'card'}} className="flex min-w-0 flex-1 items-center gap-3 text-left"><span className="flex h-11 w-11 shrink-0 items-center justify-center card-list-icon rounded-2xl bg-violet-600/15 text-violet-200"><CreditCard size={20}/></span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold">{card.name}</span><span className="mt-0.5 block truncate text-xs text-neutral-500">{card.bank_name}{card.last4 ? ` · •••• ${card.last4}` : ''}</span></span><ChevronRight size={18} className="shrink-0 text-neutral-500"/></Link><ModalLink to={onEdit} aria-label={`Edit ${card.name}`} className="rounded-xl p-2 text-neutral-400 hover:bg-neutral-800"><Pencil size={16}/></ModalLink><button type="button" onClick={onDelete} aria-label={`Delete or archive ${card.name}`} className="rounded-xl p-2 text-neutral-500 hover:bg-red-950 hover:text-red-300"><Trash2 size={16}/></button></div><div className="mt-3 grid grid-cols-2 gap-2"><div className="card-list-amount-panel rounded-xl bg-neutral-800 p-2"><div className="text-sm font-bold">{money(card.dues_display_minor ?? card.dues_minor)}</div><div className={`mt-1 text-[10px] font-medium ${status.color}`}>{status.label}</div></div><div className="card-list-cycle-panel rounded-xl bg-neutral-800 p-2"><div className="text-[10px] text-neutral-400">Current cycle</div><div className="mt-1 text-sm font-bold">{money(card.current_minor)}</div></div></div></article>;
+  // Border communicates whether the current-cycle statement exists and its bill amount.
+  const statementGenerated = card.current_cycle_statement_generated === true;
+  const statementAmountMinor = Number(card.current_cycle_statement_amount_minor ?? 0);
+  const borderColor = !statementGenerated
+    ? 'card-list-border-due'
+    : statementAmountMinor === 0
+      ? 'card-list-border-paid'
+      : 'card-list-border-generated';
+  const iconStatusColor = !statementGenerated
+    ? 'card-list-icon-due'
+    : statementAmountMinor === 0
+      ? 'card-list-icon-zero'
+      : 'card-list-icon-generated';
+  const cycleCountdown = getCycleCountdown(card.cycle_end);
+  return <article className={`card-list-shell rounded-2xl border ${borderColor} bg-neutral-900 p-3`}><div className="flex items-center gap-3"><Link to={onOpen} state={{cardOrigin:'card'}} className="flex min-w-0 flex-1 items-center gap-3 text-left"><span className={`flex h-11 w-11 shrink-0 items-center justify-center card-list-icon ${iconStatusColor} rounded-2xl`}><CreditCard size={20}/></span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold">{card.name}</span><span className="mt-0.5 block truncate text-xs text-neutral-500">{card.bank_name}{card.last4 ? ` · •••• ${card.last4}` : ''}</span></span><ChevronRight size={18} className="shrink-0 text-neutral-500"/></Link><ModalLink to={onEdit} aria-label={`Edit ${card.name}`} className="rounded-xl p-2 text-neutral-400 hover:bg-neutral-800"><Pencil size={16}/></ModalLink><button type="button" onClick={onDelete} aria-label={`Delete or archive ${card.name}`} className="rounded-xl p-2 text-neutral-500 hover:bg-red-950 hover:text-red-300"><Trash2 size={16}/></button></div><div className="mt-3 grid grid-cols-2 gap-2"><div className="card-list-amount-panel rounded-xl bg-neutral-800 p-2"><div className="text-sm font-bold">{money(card.dues_display_minor ?? card.dues_minor)}</div><div className={`mt-1 text-[10px] font-medium ${status.color}`}>{status.label}</div></div><div className="card-list-cycle-panel rounded-xl bg-neutral-800 p-2"><div className="text-sm font-bold">{money(card.current_minor)}</div><div className="mt-1 text-[10px] text-neutral-400">{cycleCountdown}</div></div></div></article>;
+}
+
+
+function getCycleCountdown(cycleEnd?: string) {
+  if (!cycleEnd || !/^\d{4}-\d{2}-\d{2}$/.test(cycleEnd)) return 'Cycle end unavailable';
+  const [year, month, day] = cycleEnd.split('-').map(Number);
+  const end = Date.UTC(year, month - 1, day);
+  const todayParts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(new Date()).split('-').map(Number);
+  const today = Date.UTC(todayParts[0], todayParts[1] - 1, todayParts[2]);
+  const days = Math.round((end - today) / 86400000);
+  if (days === 0) return 'Cycle ends today';
+  if (days === 1) return 'Cycle ends in 1 day';
+  if (days > 1) return `Cycle ends in ${days} days`;
+  return `Cycle ended ${Math.abs(days)} ${Math.abs(days) === 1 ? 'day' : 'days'} ago`;
 }

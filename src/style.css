@@ -1,4 +1,3 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
 
 
 :root{font-family:Inter,Roboto,"Segoe UI",system-ui,-apple-system,BlinkMacSystemFont,sans-serif;color-scheme:dark;font-synthesis:none;text-rendering:optimizeLegibility;-webkit-font-smoothing:antialiased;background:#09090b;color:#f5f5f5;accent-color:#8b5cf6}*{box-sizing:border-box}html{background:#09090b;min-width:320px;overscroll-behavior-y:auto}body{margin:0;min-width:320px;min-height:100dvh;background:#09090b;-webkit-tap-highlight-color:transparent}button,input,select,textarea{font:inherit}button{touch-action:manipulation;cursor:pointer}button:focus-visible{outline:2px solid #a78bfa;outline-offset:2px}input:focus-visible,select:focus-visible,textarea:focus-visible{outline:none;outline-offset:0}:root[data-theme="dark"] input[type=date],:root[data-theme="dark"] input[type=datetime-local],:root[data-theme="dark"] input[type=month],:root[data-theme="dark"] input[type=time]{color-scheme:dark}input[type=checkbox]{accent-color:#8b5cf6}.safe-bottom{padding-bottom:calc(6rem + env(safe-area-inset-bottom))}.bottom-nav{padding-bottom:env(safe-area-inset-bottom)}.sheet-backdrop{background:rgba(0,0,0,.68);backdrop-filter:blur(6px)}.sheet{max-height:94dvh;overflow:auto;border-radius:1.5rem;padding-bottom:calc(1rem + env(safe-area-inset-bottom));overscroll-behavior:contain}.num{font-variant-numeric:tabular-nums}.scrollbar-hide{scrollbar-width:none}.scrollbar-hide::-webkit-scrollbar{display:none}::selection{background:#6d28d9;color:white}::-webkit-scrollbar{width:6px;height:6px}::-webkit-scrollbar-thumb{background:#3f3f46;border-radius:99px}@media(min-width:700px){.sheet{border-radius:1.5rem;max-height:90vh;padding-bottom:1rem}.safe-bottom{padding-bottom:2rem}}
@@ -1915,6 +1914,33 @@ html[data-theme="light"] .app-loading{color-scheme:light;}
 :root[data-theme="dark"] .dashboard-activity-tabs {
   border-color: #3f3f46 !important;
 }
+/* Recent Transactions: preserve the compact single-line metadata layout.
+   This is scoped to the Dashboard activity card so transaction lists elsewhere
+   retain their existing responsive wrapping behavior. */
+.dashboard-activity-card .txn-row {
+  padding-top: 6px !important;
+  padding-bottom: 6px !important;
+}
+.dashboard-activity-card .txn-meta-line {
+  flex-wrap: nowrap !important;
+  white-space: nowrap;
+  min-width: 0;
+}
+.dashboard-activity-card .txn-meta-line > span {
+  min-width: 0;
+}
+.dashboard-activity-card .txn-meta-line > span:first-child,
+.dashboard-activity-card .txn-meta-line > span[aria-hidden="true"],
+.dashboard-activity-card .txn-meta-line .txn-method-label {
+  flex-shrink: 0;
+}
+.dashboard-activity-card .txn-meta-line > span:nth-child(3),
+.dashboard-activity-card .txn-meta-line > span:nth-child(5) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Keep transaction separators consistent, including the final HDFC row edge. */
 :root[data-theme="light"] main .dashboard-activity-card .txn-row {
   border-bottom-color: #e2e8f0 !important;
@@ -1966,6 +1992,33 @@ html[data-theme="light"] .app-loading{color-scheme:light;}
   background-color: #059669 !important;
   color: #ffffff !important;
 }
+/* Dashboard Dues and Upcoming rows: theme-aware transient pointer feedback.
+   Hover is limited to hover-capable devices so mobile browsers cannot retain
+   a synthetic :hover state after a tap. :active provides the tap feedback. */
+.dashboard-activity-card .dashboard-dues-item,
+.dashboard-activity-card .dashboard-upcoming-item {
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 140ms ease;
+}
+:root[data-theme="dark"] .dashboard-activity-card .dashboard-dues-item:active,
+:root[data-theme="dark"] .dashboard-activity-card .dashboard-upcoming-item:active {
+  background-color: rgba(39, 39, 42, .7);
+}
+:root[data-theme="light"] .dashboard-activity-card .dashboard-dues-item:active,
+:root[data-theme="light"] .dashboard-activity-card .dashboard-upcoming-item:active {
+  background-color: #e2e8f0;
+}
+@media (hover: hover) and (pointer: fine) {
+  :root[data-theme="dark"] .dashboard-activity-card .dashboard-dues-item:hover,
+  :root[data-theme="dark"] .dashboard-activity-card .dashboard-upcoming-item:hover {
+    background-color: rgba(39, 39, 42, .5);
+  }
+  :root[data-theme="light"] .dashboard-activity-card .dashboard-dues-item:hover,
+  :root[data-theme="light"] .dashboard-activity-card .dashboard-upcoming-item:hover {
+    background-color: #f1f5f9;
+  }
+}
+
 /* Dues rows: replace Tailwind divide colour with a single explicit semantic separator. */
 .dashboard-activity-card .dashboard-dues-list > button + button {
   border-top: 1px solid #e2e8f0 !important;
@@ -2427,11 +2480,20 @@ html[data-theme="light"] .app-loading{color-scheme:light;}
 
 /* Credit-card list: preserve the dark palette while giving light mode
    stronger surface, text and status contrast. */
-.card-list-shell{border-width:1.5px}
+.card-list-shell{border-width:2px}
 .card-list-border-due{border-color:rgba(239,68,68,.6)}
+.card-list-border-generated{border-color:rgba(245,158,11,.72)}
 .card-list-border-paid{border-color:rgba(16,185,129,.6)}
+.card-list-icon-generated{background:rgba(245,158,11,.16);color:#fbbf24}
+.card-list-icon-due{background:rgba(239,68,68,.16);color:#f87171}
+.card-list-icon-zero{background:rgba(16,185,129,.16);color:#34d399}
+/* Thin status-matched outline around the card icon container. */
+.card-list-icon-generated{border:1px solid rgba(245,158,11,.85)}
+.card-list-icon-due{border:1px solid rgba(239,68,68,.85)}
+.card-list-icon-zero{border:1px solid rgba(16,185,129,.85)}
 :root[data-theme="light"] .card-list-shell{background:#fff!important;box-shadow:0 1px 2px rgba(15,23,42,.06)}
 :root[data-theme="light"] .card-list-border-due{border-color:#dc2626!important}
+:root[data-theme="light"] .card-list-border-generated{border-color:#d97706!important}
 :root[data-theme="light"] .card-list-border-paid{border-color:#059669!important}
 :root[data-theme="light"] .card-list-amount-panel,
 :root[data-theme="light"] .card-list-cycle-panel{background:#e9eff7!important;border:1px solid #d8e1ed}
@@ -2440,4 +2502,59 @@ html[data-theme="light"] .app-loading{color-scheme:light;}
 :root[data-theme="light"] .card-list-shell .text-red-400{color:#b91c1c!important}
 :root[data-theme="light"] .card-list-shell .text-amber-400{color:#a16207!important}
 :root[data-theme="light"] .card-list-shell .text-emerald-400{color:#047857!important}
-:root[data-theme="light"] .card-list-icon{background:#ede9fe!important;color:#6d28d9!important}
+:root[data-theme="light"] .card-list-icon-generated{background:#fff0d6!important;color:#a16207!important}
+:root[data-theme="light"] .card-list-icon-due{background:#fee2e2!important;color:#b91c1c!important}
+:root[data-theme="light"] .card-list-icon-zero{background:#dcfce7!important;color:#047857!important}
+:root[data-theme="light"] .card-list-icon-generated{border-color:#d97706!important}
+:root[data-theme="light"] .card-list-icon-due{border-color:#dc2626!important}
+:root[data-theme="light"] .card-list-icon-zero{border-color:#059669!important}
+
+/* Card-list status icons: keep statement-specific colors in dark mode too.
+   These selectors intentionally outrank the generic dark-theme icon rule above. */
+:root[data-theme="dark"] .card-list-icon.card-list-icon-generated {
+  background: rgba(245, 158, 11, .18) !important;
+  color: #fbbf24 !important;
+  border-color: #d97706 !important;
+}
+:root[data-theme="dark"] .card-list-icon.card-list-icon-due {
+  background: rgba(239, 68, 68, .18) !important;
+  color: #f87171 !important;
+  border-color: #dc2626 !important;
+}
+:root[data-theme="dark"] .card-list-icon.card-list-icon-zero {
+  background: rgba(16, 185, 129, .18) !important;
+  color: #34d399 !important;
+  border-color: #059669 !important;
+}
+
+/* Dashboard dues details sheet: explicit theme tokens prevent a white sheet
+   from leaking into dark mode and keep neutral utility overrides predictable. */
+.dues-details-sheet{background:#fff!important;color:#0f172a!important;border-color:#e2e8f0!important}
+.dues-details-sheet .dues-summary-surface{background:#f1f5f9}
+:root[data-theme="dark"] .dues-details-sheet{background:#18181b!important;color:#f4f4f5!important;border-color:#3f3f46!important}
+:root[data-theme="dark"] .dues-details-sheet .bg-neutral-100{background:#27272a!important}
+:root[data-theme="dark"] .dues-details-sheet .border-neutral-200{border-color:#3f3f46!important}
+:root[data-theme="dark"] .dues-details-sheet .border-neutral-300{border-color:#52525b!important}
+:root[data-theme="dark"] .dues-details-sheet .hover\:bg-neutral-100:hover{background:#27272a!important}
+:root[data-theme="light"] .dues-details-sheet{background:#fff!important;color:#0f172a!important;border-color:#e2e8f0!important}
+:root[data-theme="light"] .dues-details-sheet .bg-neutral-100{background:#f1f5f9!important}
+:root[data-theme="light"] .dues-details-sheet .border-neutral-200,:root[data-theme="light"] .dues-details-sheet .border-neutral-300{border-color:#e2e8f0!important}
+
+/* Dues details follows the transaction-details responsive modal position:
+   floating near the bottom on phones, centered on wider screens. */
+.dues-details-backdrop{
+  align-items:flex-end;
+  padding:12px 12px calc(env(safe-area-inset-bottom) + 12px);
+  overflow:hidden;
+  overscroll-behavior:contain;
+}
+.dues-details-backdrop .dues-details-sheet{
+  width:min(100%,32rem);
+  max-height:calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 24px);
+  min-height:0;
+  border-radius:1.5rem!important;
+}
+@media(min-width:700px){
+  .dues-details-backdrop{align-items:center;padding:1.25rem}
+  .dues-details-backdrop .dues-details-sheet{max-height:min(90dvh,850px)}
+}

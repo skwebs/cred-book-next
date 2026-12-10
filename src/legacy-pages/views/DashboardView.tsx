@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { CreditCard, Pencil, Wallet } from 'lucide-react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { CreditCard, Eye, Pencil, ReceiptText, Wallet, X } from 'lucide-react';
 import type { Card, DashboardData, StateSetter } from './view-types';
 import { formatDateOnly } from '../../lib/date-utils';
-type Props = { [key: string]: any; activeCards: Card[]; cards: Card[]; dashboard: DashboardData | null; setSummaryExpanded: StateSetter<boolean>; setCardsExpanded: StateSetter<boolean>; onMakePaymentForCard: (card: Card) => void; onViewCardDetails: (card: Card) => void; onEditCardFromDues: (card: Card) => void };
+type Props = { [key: string]: any; activeCards: Card[]; cards: Card[]; dashboard: DashboardData | null; setSummaryExpanded: StateSetter<boolean>; setCardsExpanded: StateSetter<boolean>; onMakePaymentForCard: (card: Card) => void; onViewCardDetails: (card: Card) => void; onEditCardFromDues: (card: Card) => void; duesDetailsOpen?: boolean; duesRouteCardId?: number | null; duesRouteStatementId?: number | null; onCloseDuesDetails?: () => void };
 
 function daysUntilDate(dateValue: unknown): number | null {
   const value = String(dateValue || '').slice(0, 10);
@@ -56,10 +57,19 @@ type DuesBillRowProps = {
   onMakePayment: (card: Card) => void;
   onViewCard: (card: Card) => void;
   onEditCard: (card: Card) => void;
+  statements?: any[];
 };
 
-function DuesBillRow({ card, title, dueDate, amountMinor, dueStatus, day, formatAmount, onMakePayment, onViewCard, onEditCard }: DuesBillRowProps) {
+function DuesBillRow({ card, title, dueDate, amountMinor, dueStatus, day, formatAmount, onMakePayment, onViewCard, onEditCard, statements = [] }: DuesBillRowProps) {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const navigate = useNavigate();
+  const location = useLocation();
+  const duesPath = card ? `/dashboard/dues/${card.id}` : '';
+  const openDetails = () => {
+    if (!card) return;
+    const statementId = statements.length === 1 ? `?statementId=${encodeURIComponent(String(statements[0].id))}` : '';
+    navigate(`${duesPath}${statementId}`, { state: { backgroundLocation: location } });
+  };
   const pressTimer = useRef<number | null>(null);
   const longPressTriggered = useRef(false);
   const ignoreLongPressReleaseClick = useRef(false);
@@ -108,8 +118,7 @@ function DuesBillRow({ card, title, dueDate, amountMinor, dueStatus, day, format
             return;
           }
           if (!card) return;
-          if (amountMinor > 0) onMakePayment(card);
-          else onViewCard(card);
+          openDetails();
         }}
         onContextMenu={event => {
           event.preventDefault();
@@ -134,8 +143,8 @@ function DuesBillRow({ card, title, dueDate, amountMinor, dueStatus, day, format
           if (longPressTriggered.current) window.setTimeout(() => { longPressTriggered.current = false; ignoreLongPressReleaseClick.current = false; }, 700);
         }}
         onTouchCancel={clearPress}
-        aria-label={`${title}, ${formatAmount(amountMinor)}. ${dueStatus?.label || 'No dues'}. Tap to ${amountMinor > 0 ? 'make payment' : 'view card details'}; long press for more actions.`}
-        className="flex w-full min-w-0 items-center justify-between gap-3 border-b border-neutral-800/80 px-2.5 py-2 text-left last:border-b-0 transition-colors hover:bg-neutral-800/50 active:bg-neutral-800/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-500"
+        aria-label={`${title}, ${formatAmount(amountMinor)}. ${dueStatus?.label || 'No dues'}. Tap to view dues details; long press for more actions.`}
+        className="dashboard-dues-item flex w-full min-w-0 items-center justify-between gap-3 border-b border-neutral-800/80 px-2.5 py-2 text-left last:border-b-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-500"
       >
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-medium">{title}</span>
@@ -169,7 +178,7 @@ function DuesBillRow({ card, title, dueDate, amountMinor, dueStatus, day, format
 
 
 export default function DashboardView(props: Props) {
-  const { Activity, CalendarDays, ChevronDown, ChevronRight, CreditCard, Empty, Link, ModalLink, Plus, TxnRow, onCopyTxn, onDeleteTxn, onEditTxn, onViewTxn, upcomingBills = [], activeCards, budgetMinor, budgetMonth, budgetPct, previousCalendarMonthSpend, budgetCalendarMonthSpend, cards, cardsExpanded, currentSpend, dashboard, dashboardMoney, day, excessPct, fillBudgetPct, followingBudgetSpend, goTab, money, monthLabel, nextBudgetMonth, nextBudgetPct, nextBudgetSpend, nextExcessPct, nextFillBudgetPct, nextMonthUnpaid, monthlyOutstanding = 0, priorOutstanding = 0, historicalOutstanding = nextMonthUnpaid, outstandingDisplayMode = 'both', overviewIndex, overviewTrackRef, previousBudgetMonth, previousDues, setActiveCard, setCardsExpanded, setCycle, setEditTxn, setOverviewIndex, setSummaryExpanded, summaryExpanded, statements = [], onMakePaymentForCard, onViewCardDetails, onEditCardFromDues } = props;
+  const { Activity, CalendarDays, ChevronDown, ChevronRight, CreditCard, Empty, Link, ModalLink, Plus, TxnRow, onCopyTxn, onDeleteTxn, onEditTxn, onViewTxn, upcomingBills = [], activeCards, budgetMinor, budgetMonth, budgetPct, previousCalendarMonthSpend, budgetCalendarMonthSpend, cards, cardsExpanded, currentSpend, dashboard, dashboardMoney, day, excessPct, fillBudgetPct, followingBudgetSpend, goTab, money, monthLabel, nextBudgetMonth, nextBudgetPct, nextBudgetSpend, nextExcessPct, nextFillBudgetPct, nextMonthUnpaid, monthlyOutstanding = 0, priorOutstanding = 0, historicalOutstanding = nextMonthUnpaid, outstandingDisplayMode = 'both', overviewIndex, overviewTrackRef, previousBudgetMonth, previousDues, setActiveCard, setCardsExpanded, setCycle, setEditTxn, setOverviewIndex, setSummaryExpanded, summaryExpanded, statements = [], onMakePaymentForCard, onViewCardDetails, onEditCardFromDues, duesDetailsOpen = false, duesRouteCardId = null, duesRouteStatementId = null, onCloseDuesDetails } = props;
   const latestTransactions = dashboard?.latest ?? [];
   // Monthly overview compares the complete Upcoming Bills total with the budget.
   // Generated statement dues and not-yet-generated cycle spend are already
@@ -221,8 +230,64 @@ export default function DashboardView(props: Props) {
     }
     return grouped;
   }, [outstandingStatements]);
+
+  // Dues Details is owned by the Dashboard route, not by an individual list row.
+  // This keeps direct URL loads and refreshes independent of the dues tab/list rendering.
+  const isDuesDetailsRoute = duesDetailsOpen;
+  const routeDuesCard = isDuesDetailsRoute
+    ? cards.find((item: Card) => item.id === Number(duesRouteCardId))
+    : undefined;
+  const requestedStatementId = duesRouteStatementId == null ? null : String(duesRouteStatementId);
+  const routeCardStatements = routeDuesCard
+    ? outstandingStatements.filter((statement: any) => Number(statement.card_id) === routeDuesCard.id)
+    : [];
+  const routeDuesStatements = requestedStatementId
+    ? routeCardStatements.filter((statement: any) => Number(statement.id) === Number(requestedStatementId))
+    : routeCardStatements;
+  const routeDuesAmountMinor = routeDuesStatements.reduce((sum: number, statement: any) => sum + Number(statement.outstanding_minor || 0), 0);
+  const routeDuesDate = routeDuesStatements[0]?.due_date;
+  const routeDuesStatus = routeDuesDate ? statementDueStatus(routeDuesDate) : null;
+  const closeDuesDetails = () => onCloseDuesDetails?.();
+  const viewDuesCard = () => { if (routeDuesCard) onViewCardDetails(routeDuesCard); };
+  const editDuesCard = () => {
+    if (!routeDuesCard) return;
+    onEditCardFromDues(routeDuesCard);
+  };
+  const recordDuesPayment = () => {
+    if (!routeDuesCard || routeDuesAmountMinor <= 0) return;
+    // Navigate directly from the dues route to the payment route. Calling
+    // closeDuesDetails() first causes two competing navigations in one click,
+    // which can discard the payment modal's backgroundLocation state.
+    onMakePaymentForCard(routeDuesCard);
+  };
+
   return (
     <>
+      {isDuesDetailsRoute && routeDuesCard && <div className="dues-details-backdrop fixed inset-0 z-[95] flex items-end justify-center bg-black/60 sm:items-center sm:p-4" onMouseDown={event => { if (event.target === event.currentTarget) closeDuesDetails(); }} role="presentation">
+        <section role="dialog" aria-modal="true" aria-labelledby="dues-details-title" onMouseDown={event => event.stopPropagation()} className="dues-details-sheet flex max-h-[calc(100dvh-1.5rem)] w-full max-w-lg flex-col overflow-hidden rounded-3xl border shadow-2xl sm:max-h-[90dvh]">
+          <header className="flex shrink-0 items-center justify-between gap-3 border-b border-neutral-200 px-5 py-4 dark:border-neutral-800">
+            <h2 id="dues-details-title" className="min-w-0 truncate text-lg font-bold">Dues details</h2>
+            <div className="flex shrink-0 items-center gap-2">
+              <button type="button" onClick={viewDuesCard} aria-label="View card details" title="View card details" className="flex h-10 w-10 items-center justify-center rounded-full text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800"><Eye size={19}/></button>
+              <button type="button" onClick={editDuesCard} aria-label="Edit card" title="Edit card" className="flex h-10 w-10 items-center justify-center rounded-full text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800"><Pencil size={19}/></button>
+              <button type="button" onClick={closeDuesDetails} aria-label="Close dues details" className="flex h-10 w-10 items-center justify-center rounded-full text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800"><X size={20}/></button>
+            </div>
+          </header>
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-5">
+            <div className="mb-1 text-sm text-neutral-500">{routeDuesCard.name} · {routeDuesCard.bank_name}{routeDuesCard.last4 ? ` · •••• ${routeDuesCard.last4}` : ''}</div>
+            <div className="dues-summary-surface rounded-2xl bg-neutral-100 p-4 dark:bg-neutral-900"><p className="text-xs text-neutral-500">Outstanding amount</p><p className="mt-1 text-3xl font-bold tabular-nums">{dashboardMoney(routeDuesAmountMinor)}</p>{routeDuesStatus && <p className={`mt-1 text-sm font-medium ${routeDuesStatus.color}`}>{routeDuesStatus.label}</p>}</div>
+            <div className="space-y-3 rounded-2xl border border-neutral-200 p-4 text-sm dark:border-neutral-800">
+              <div className="flex items-center justify-between gap-3"><span className="text-neutral-500">Due date</span><span className="font-medium">{routeDuesDate ? formatDateOnly(String(routeDuesDate), 'DD MMM YYYY') : 'Not available'}</span></div>
+              {routeDuesStatements.length > 0 && routeDuesStatements.map((statement: any) => <div key={statement.id} className="border-t border-neutral-200 pt-3 dark:border-neutral-800"><div className="mb-2 text-xs font-semibold text-neutral-500">Statement {routeDuesStatements.length > 1 ? `#${statement.id}` : ''}</div><div className="flex items-center justify-between gap-3"><span className="text-neutral-500">Bill amount</span><span className="font-medium tabular-nums">{dashboardMoney(Number(statement.bill_amount_minor ?? statement.amount_minor ?? 0))}</span></div><div className="mt-1 flex items-center justify-between gap-3"><span className="text-neutral-500">Outstanding</span><span className="font-semibold tabular-nums">{dashboardMoney(Number(statement.outstanding_minor || 0))}</span></div><div className="mt-1 flex items-center justify-between gap-3"><span className="text-neutral-500">Billing cycle</span><span className="text-right text-xs font-medium">{statement.cycle_start && statement.cycle_end ? `${day(statement.cycle_start)} – ${day(statement.cycle_end)}` : '—'}</span></div></div>)}
+              {requestedStatementId && routeDuesStatements.length === 0 && <p className="text-sm text-neutral-500">This statement is no longer outstanding.</p>}
+            </div>
+          </div>
+          <footer className="grid shrink-0 grid-cols-[minmax(0,1.85fr)_minmax(0,1fr)] gap-2 border-t border-neutral-200 p-4 dark:border-neutral-800">
+            <button type="button" disabled={routeDuesAmountMinor <= 0} onClick={recordDuesPayment} className="flex min-h-12 min-w-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-violet-600 px-3 text-sm font-semibold text-white hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-40"><Wallet size={17} className="shrink-0"/><span>Record Payment</span></button>
+            <button type="button" onClick={closeDuesDetails} className="flex min-h-12 min-w-0 items-center justify-center gap-2 rounded-xl border border-neutral-300 px-3 text-sm font-semibold hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"><X size={17} className="shrink-0"/><span>Cancel</span></button>
+          </footer>
+        </section>
+      </div>}
         
         <section className="mb-2">
           <div ref={overviewTrackRef} className="overview-carousel flex snap-x snap-mandatory gap-0 overflow-x-auto scrollbar-hide" onScroll={e=>{const el=e.currentTarget;setOverviewIndex(Math.round(el.scrollLeft/Math.max(1,el.clientWidth)))}}>
@@ -271,7 +336,7 @@ export default function DashboardView(props: Props) {
                   <div className="dashboard-activity-list dashboard-dues-list max-h-[340px] overflow-y-auto overscroll-contain">
                     {outstandingStatements.map((statement: any)=>{
                       const card=cards.find((item: Card)=>item.id===Number(statement.card_id));
-                      return <DuesBillRow key={statement.id} card={card} title={statement.card_name || card?.name || 'Credit card'} dueDate={statement.due_date} amountMinor={Number(statement.outstanding_minor || 0)} dueStatus={statementDueStatus(statement.due_date)} day={day} formatAmount={dashboardMoney} onMakePayment={onMakePaymentForCard} onViewCard={onViewCardDetails} onEditCard={onEditCardFromDues}/>;
+                      return <DuesBillRow key={statement.id} card={card} title={statement.card_name || card?.name || 'Credit card'} dueDate={statement.due_date} amountMinor={Number(statement.outstanding_minor || 0)} dueStatus={statementDueStatus(statement.due_date)} day={day} formatAmount={dashboardMoney} onMakePayment={onMakePaymentForCard} onViewCard={onViewCardDetails} onEditCard={onEditCardFromDues} statements={[statement]}/>;
                     })}
                   </div>
                 ) : activeCards.length===0 ? <Empty title="No cards available" detail="Add a credit card to see it here."/> :
@@ -281,7 +346,7 @@ export default function DashboardView(props: Props) {
                       const outstandingMinor=cardStatements.reduce((sum: number, statement: any)=>sum+Number(statement.outstanding_minor || 0),0);
                       const nextDueStatement=cardStatements[0];
                       const dueStatus=nextDueStatement ? statementDueStatus(nextDueStatement.due_date) : null;
-                      return <DuesBillRow key={card.id} card={card} title={card.name} dueDate={nextDueStatement?.due_date} amountMinor={outstandingMinor} dueStatus={dueStatus} day={day} formatAmount={dashboardMoney} onMakePayment={onMakePaymentForCard} onViewCard={onViewCardDetails} onEditCard={onEditCardFromDues}/>;
+                      return <DuesBillRow key={card.id} card={card} title={card.name} dueDate={nextDueStatement?.due_date} amountMinor={outstandingMinor} dueStatus={dueStatus} day={day} formatAmount={dashboardMoney} onMakePayment={onMakePaymentForCard} onViewCard={onViewCardDetails} onEditCard={onEditCardFromDues} statements={cardStatements}/>;
                     })}
                   </div>
                 }
@@ -292,9 +357,9 @@ export default function DashboardView(props: Props) {
                   const remainingStatus = item.source === 'generated'
                     ? statementDueStatus(item.dueDate)
                     : cycleEndStatus(item.cycleEnd);
-                  return <button key={`${item.card.id}-${item.cycleStart}-${item.cycleEnd}`} type="button" onClick={()=>onViewCardDetails(item.card)} className="flex w-full min-w-0 items-center justify-between gap-3 border-b border-neutral-800/80 px-2.5 py-1.5 text-left last:border-b-0 transition-colors hover:bg-neutral-800/50 active:bg-neutral-800/70">
-                    <span className="min-w-0 flex-1"><span className="block truncate text-[13px] font-medium leading-tight">{item.card.name}</span><span className={`mt-0.5 block text-[10px] leading-tight font-medium ${item.source === 'generated' ? 'text-red-500' : 'text-green-500'}`}>{item.source === 'generated' ? 'Bill delivered on' : 'Bill deliver on'} {formatDateOnly(String(item.deliveryDate), 'DD MMM YYYY')}</span></span>
-                    <span className="shrink-0 text-right"><span className="block text-[13px] font-semibold leading-tight tabular-nums">{dashboardMoney(item.amountMinor)}</span>{remainingStatus&&<span className={`mt-0.5 block text-[10px] leading-tight font-medium ${remainingStatus.color}`}>{remainingStatus.label}</span>}</span>
+                  return <button key={`${item.card.id}-${item.cycleStart}-${item.cycleEnd}`} type="button" onClick={()=>onViewCardDetails(item.card)} className="dashboard-upcoming-item flex w-full min-w-0 items-center justify-between gap-3 border-b border-neutral-800/80 px-2.5 py-2 text-left last:border-b-0 transition-colors">
+                    <span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{item.card.name}</span><span className={`mt-0.5 block text-[11px] font-medium ${item.source === 'generated' ? 'text-red-500' : 'text-green-500'}`}>{item.source === 'generated' ? 'Bill delivered on' : 'Bill deliver on'} {formatDateOnly(String(item.deliveryDate), 'DD MMM YYYY')}</span></span>
+                    <span className="shrink-0 text-right"><span className="block text-sm font-semibold tabular-nums">{dashboardMoney(item.amountMinor)}</span>{remainingStatus&&<span className={`mt-0.5 block text-[10px] font-medium ${remainingStatus.color}`}>{remainingStatus.label}</span>}</span>
                   </button>;
                 })}
               </div>) : recentTransactions.length===0 ? <Empty title="No transactions yet" detail="Add your first expense using the + button."/> :
