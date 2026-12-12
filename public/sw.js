@@ -6,13 +6,14 @@ const SHELL = [APP_BASE, `${APP_BASE}manifest.webmanifest`, `${APP_BASE}icons/ic
 function cacheResponse(cache, key, response) {
   if (!response || !response.ok) return Promise.resolve();
 
-  // A response may already have been consumed by the browser or another
-  // handler. Cache failures must never break the response delivered to the app.
+  // Cache writes are best-effort and must never prevent a response reaching
+  // the page. Clone synchronously before any other consumer can read it.
   try {
-    const copy = response.clone();
-    return cache.put(key, copy).catch(() => undefined);
+    return cache.put(key, response.clone()).catch((error) => {
+      console.warn('Service worker cache write failed.', error);
+    });
   } catch (error) {
-    console.warn('Service worker skipped an uncacheable response.', error);
+    console.warn('Service worker skipped an uncloneable response.', error);
     return Promise.resolve();
   }
 }
@@ -45,39 +46,38 @@ self.addEventListener('fetch', (event) => {
   if (!url.pathname.startsWith(APP_BASE) || url.pathname === `${APP_BASE}api` || url.pathname.startsWith(`${APP_BASE}api/`)) return;
 
   if (request.mode === 'navigate') {
+    const responsePromise = fetch(request).then(async (response) => {
+      if (response.ok) {
+        const cache = await caches.open(CACHE_NAME);
+        await cacheResponse(cache, APP_BASE, response);
+      }
+      return response;
+    });
+
+    // Register the lifetime promise synchronously while handling the event.
+    event.waitUntil(responsePromise.then(() => undefined).catch(() => undefined));
     event.respondWith(
-      fetch(request)
-        .then((response) => {
-          if (response.ok) {
-            const cacheWrite = caches.open(CACHE_NAME)
-              .then((cache) => cacheResponse(cache, APP_BASE, response));
-            event.waitUntil(cacheWrite);
-          }
-          return response;
-        })
-        .catch(async () => (await caches.match(APP_BASE)) || Response.error())
+      responsePromise.catch(async () => (await caches.match(APP_BASE)) || Response.error())
     );
     return;
   }
 
   if (/\.(?:js|css|png|svg|webmanifest|woff2?)$/i.test(url.pathname)) {
-    // Stale-while-revalidate: return a cached asset immediately while
-    // refreshing it in the background. A cache failure is non-fatal.
-    event.respondWith(
-      caches.open(CACHE_NAME).then(async (cache) => {
-        const cached = await cache.match(request);
-        const network = fetch(request)
-          .then((response) => {
-            if (response.ok) {
-              const cacheWrite = cacheResponse(cache, request, response);
-              event.waitUntil(cacheWrite);
-            }
-            return response;
-          })
-          .catch(() => cached || Response.error());
+    const work = caches.open(CACHE_NAME).then(async (cache) => {
+      const cached = await cache.match(request);
+      const network = fetch(request).then(async (response) => {
+        if (response.ok) await cacheResponse(cache, request, response);
+        return response;
+      }).catch(() => cached || Response.error());
 
-        return cached || network;
-      })
+      return { cached, network };
+    });
+
+    // Start stale-while-revalidate without calling waitUntil after an await.
+    event.waitUntil(work.then(({ network }) => network).then(() => undefined).catch(() => undefined));
+    event.respondWith(
+      work.then(({ cached, network }) => cached || network)
+        .catch(() => fetch(request).catch(() => Response.error()))
     );
   }
 });
