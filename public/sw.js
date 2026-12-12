@@ -60,7 +60,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  if (/\\.(?:js|css|png|svg|webmanifest|woff2?)$/i.test(url.pathname)) {
+  if (/\.(?:js|css|png|svg|webmanifest|woff2?)$/i.test(url.pathname)) {
     // Stale-while-revalidate: return a cached asset immediately while
     // refreshing it in the background. A cache failure is non-fatal.
     event.respondWith(
