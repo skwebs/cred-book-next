@@ -298,6 +298,7 @@ function AppShell() {
     { path: '/cards', element: <Suspense fallback={<RouteLoading variant="cards" />}><CardsPage /></Suspense> },
     { path: '/cards/new', element: <Suspense fallback={<RouteLoading variant="form" />}><CardCreatePage /></Suspense> },
     { path: '/cards/:cardId/edit', element: <Suspense fallback={<RouteLoading variant="form" />}><CardEditPage /></Suspense> },
+    { path: '/cards/:cardId/statements/:statementId', element: <Suspense fallback={<RouteLoading variant="detail" />}><CardDetailsPage /></Suspense> },
     { path: '/cards/:cardId', element: <Suspense fallback={<RouteLoading variant="detail" />}><CardDetailsPage /></Suspense> },
     { path: '/transactions', element: <Suspense fallback={<RouteLoading variant="transactions" />}><TransactionsPage /></Suspense> },
     { path: '/transactions/new', element: <Suspense fallback={<RouteLoading variant="form" />}><TransactionCreatePage /></Suspense> },
@@ -423,7 +424,20 @@ function AppShell() {
       const id = Number(parts[1]);
       if (!Number.isInteger(id) || id <= 0) { navigate('/cards', { replace: true }); return; }
       const found = cards.find(card => card.id === id);
-      if (found) { setActiveCard(found); setCycle('current'); }
+      if (found) {
+        setActiveCard(found);
+        if (parts[2] === 'statements') {
+          const statementId = Number(parts[3]);
+          const statement = statements.find(item => Number(item.id) === statementId && Number(item.card_id) === id);
+          if (Number.isInteger(statementId) && statement) {
+            setCycle(String(statement.id));
+          } else if (dataReady) {
+            navigate(`/cards/${id}`, { replace: true });
+          }
+        } else {
+          setCycle('current');
+        }
+      }
       else if (dataReady) navigate('/cards', { replace: true });
     }
     if (parts[0] === 'cards' && !parts[1]) { setActiveCard(null); }
@@ -441,7 +455,7 @@ function AppShell() {
     }
     if (parts[0] === 'payments' && parts[1] === 'new') { setEditPayment(null);  }
     else if (parts[0] === 'payments' && parts[2] === 'edit') { const found=payments.find(payment=>payment.id===Number(parts[1])); if(found){setEditPayment(found);} else if(dataReady) navigate('/payments',{replace:true}); }
-  }, [location.pathname, cards, txns, apps, payments, dataReady, navigate]);
+  }, [location.pathname, cards, statements, txns, apps, payments, dataReady, navigate]);
 
   // Every page route starts at the top of the page content. The sticky
   // application header remains in normal layout flow and is never covered.
@@ -1144,9 +1158,22 @@ function AppShell() {
       },
     });
   };
-  const viewCardFromDues = (card: Card) => {
+  const viewCardFromDues = (card: Card, statementId?: number) => {
     setActiveCard(card);
+    if (statementId) {
+      setCycle(String(statementId));
+      navigate(`/cards/${card.id}/statements/${statementId}`);
+      return;
+    }
+    setCycle('current');
     navigate(`/cards/${card.id}`);
+  };
+  const selectCardCycle = (statementId?: number) => {
+    if (!activeCard) return;
+    setCycle(statementId ? String(statementId) : 'current');
+    navigate(statementId
+      ? `/cards/${activeCard.id}/statements/${statementId}`
+      : `/cards/${activeCard.id}`);
   };
   const editCardFromDues = (card: Card) => {
     setEditCard(card);
@@ -1223,7 +1250,7 @@ function AppShell() {
 
       
 
-      {cycleSheetOpen&&activeCard&&<Modal title="Select billing cycle" onClose={()=>setCycleSheetOpen(false)}><p className="mb-3 text-sm text-neutral-400">Choose a cycle to view its transactions and statement details.</p><div className="max-h-[58dvh] space-y-2 overflow-y-auto overscroll-contain pr-1"><button type="button" onClick={()=>{setCycle('current');setCycleSheetOpen(false)}} className={`flex w-full items-center gap-3 rounded-2xl border p-3 text-left ${cycle==='current'?'border-violet-500 bg-violet-500/10':'border-neutral-800 bg-neutral-900'}`}><span className={`flex h-5 w-5 items-center justify-center rounded-full border ${cycle==='current'?'border-violet-400 text-violet-300':'border-neutral-600 text-transparent'}`}>{cycle==='current'&&<Check size={13}/>}</span><span className="min-w-0 flex-1"><span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-semibold leading-5"><span>{activeCard.name}</span><span className="billing-cycle-active text-xs font-semibold text-violet-300">Current cycle</span></span><span className="mt-1 block text-xs leading-5 text-neutral-400">{day(currentStart)} – {day(currentEnd)}</span></span><span className="billing-cycle-active shrink-0 text-xs font-semibold text-violet-300">Active</span></button>{cardStatements.map(st=>{const value=String(st.id);return <button key={st.id} type="button" onClick={()=>{setCycle(value);setCycleSheetOpen(false)}} className={`flex w-full items-center gap-3 rounded-2xl border p-3 text-left ${cycle===value?'border-violet-500 bg-violet-500/10':'border-neutral-800 bg-neutral-900'}`}><span className={`flex h-5 w-5 items-center justify-center rounded-full border ${cycle===value?'border-violet-400 text-violet-300':'border-neutral-600 text-transparent'}`}>{cycle===value&&<Check size={13}/>}</span><span className="min-w-0 flex-1"><span className="block font-semibold leading-5">{activeCard.name}</span><span className="mt-1 block text-xs leading-5 text-neutral-400">{day(st.cycle_start)} – {day(st.cycle_end)}</span></span><span className="shrink-0 text-right text-sm font-semibold">{money(st.amount_minor)}</span></button>})}</div><Button className="mt-4 w-full" variant="secondary" onClick={()=>setCycleSheetOpen(false)}>Close</Button></Modal>}
+      {cycleSheetOpen&&activeCard&&<Modal title="Select billing cycle" onClose={()=>setCycleSheetOpen(false)}><p className="mb-3 text-sm text-neutral-400">Choose a cycle to view its transactions and statement details.</p><div className="max-h-[58dvh] space-y-2 overflow-y-auto overscroll-contain pr-1"><button type="button" onClick={()=>{selectCardCycle();setCycleSheetOpen(false)}} className={`flex w-full items-center gap-3 rounded-2xl border p-3 text-left ${cycle==='current'?'border-violet-500 bg-violet-500/10':'border-neutral-800 bg-neutral-900'}`}><span className={`flex h-5 w-5 items-center justify-center rounded-full border ${cycle==='current'?'border-violet-400 text-violet-300':'border-neutral-600 text-transparent'}`}>{cycle==='current'&&<Check size={13}/>}</span><span className="min-w-0 flex-1"><span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-semibold leading-5"><span>{activeCard.name}</span><span className="billing-cycle-active text-xs font-semibold text-violet-300">Current cycle</span></span><span className="mt-1 block text-xs leading-5 text-neutral-400">{day(currentStart)} – {day(currentEnd)}</span></span><span className="billing-cycle-active shrink-0 text-xs font-semibold text-violet-300">Active</span></button>{cardStatements.map(st=>{const value=String(st.id);return <button key={st.id} type="button" onClick={()=>{selectCardCycle(Number(value));setCycleSheetOpen(false)}} className={`flex w-full items-center gap-3 rounded-2xl border p-3 text-left ${cycle===value?'border-violet-500 bg-violet-500/10':'border-neutral-800 bg-neutral-900'}`}><span className={`flex h-5 w-5 items-center justify-center rounded-full border ${cycle===value?'border-violet-400 text-violet-300':'border-neutral-600 text-transparent'}`}>{cycle===value&&<Check size={13}/>}</span><span className="min-w-0 flex-1"><span className="block font-semibold leading-5">{activeCard.name}</span><span className="mt-1 block text-xs leading-5 text-neutral-400">{day(st.cycle_start)} – {day(st.cycle_end)}</span></span><span className="shrink-0 text-right text-sm font-semibold">{money(st.amount_minor)}</span></button>})}</div><Button className="mt-4 w-full" variant="secondary" onClick={()=>setCycleSheetOpen(false)}>Close</Button></Modal>}
 
       
 
