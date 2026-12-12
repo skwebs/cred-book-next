@@ -423,7 +423,14 @@ function AppShell() {
       const id = Number(parts[1]);
       if (!Number.isInteger(id) || id <= 0) { navigate('/cards', { replace: true }); return; }
       const found = cards.find(card => card.id === id);
-      if (found) { setActiveCard(found); setCycle('current'); }
+      if (found) {
+        setActiveCard(found);
+        const requestedStatementId = new URLSearchParams(location.search).get('statementId');
+        const requestedStatement = requestedStatementId && /^\\d+$/.test(requestedStatementId)
+          ? statements.find(statement => Number(statement.id) === Number(requestedStatementId) && Number(statement.card_id) === id)
+          : undefined;
+        setCycle(requestedStatement ? String(requestedStatement.id) : 'current');
+      }
       else if (dataReady) navigate('/cards', { replace: true });
     }
     if (parts[0] === 'cards' && !parts[1]) { setActiveCard(null); }
@@ -441,7 +448,7 @@ function AppShell() {
     }
     if (parts[0] === 'payments' && parts[1] === 'new') { setEditPayment(null);  }
     else if (parts[0] === 'payments' && parts[2] === 'edit') { const found=payments.find(payment=>payment.id===Number(parts[1])); if(found){setEditPayment(found);} else if(dataReady) navigate('/payments',{replace:true}); }
-  }, [location.pathname, cards, txns, apps, payments, dataReady, navigate]);
+  }, [location.pathname, location.search, cards, statements, txns, apps, payments, dataReady, navigate]);
 
   // Every page route starts at the top of the page content. The sticky
   // application header remains in normal layout flow and is never covered.
@@ -1144,9 +1151,11 @@ function AppShell() {
       },
     });
   };
-  const viewCardFromDues = (card: Card) => {
+  const viewCardFromDues = (card: Card, statementId?: number) => {
     setActiveCard(card);
-    navigate(`/cards/${card.id}`);
+    setCycle(statementId ? String(statementId) : 'current');
+    const statementQuery = statementId ? `?statementId=${encodeURIComponent(String(statementId))}` : '';
+    navigate(`/cards/${card.id}${statementQuery}`);
   };
   const editCardFromDues = (card: Card) => {
     setEditCard(card);
