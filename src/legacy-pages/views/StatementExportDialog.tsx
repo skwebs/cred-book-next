@@ -147,7 +147,18 @@ export default function StatementExportDialog({ open, onClose, cards, statements
         worksheet.columns = columns.map((header, index) => ({ header, key: `col${index}`, width: [20, 18, 22, 32, 20, 18, 20, 16, 36][index] }));
         const excelDateFormat = getDateFormat().replace(/YYYY/g, 'yyyy').replace(/YY/g, 'yy').replace(/MMMM/g, 'mmmm').replace(/MMM/g, 'mmm').replace(/MM/g, 'mm').replace(/M/g, 'm').replace(/DD/g, 'dd').replace(/D/g, 'd');
         rawData.forEach(row => {
-          const excelRow = row.map((value, index) => index < 2 && value ? new Date(`${String(value).slice(0, 10)}T00:00:00`) : value);
+          const excelRow = row.map((value, index) => {
+            if (index >= 2 || !value) return value;
+
+            // Date-only values represent calendar dates, not local timestamps.
+            // UTC midnight prevents ExcelJS from shifting the date in UTC+ timezones.
+            const date = String(value).slice(0, 10);
+            const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+            if (!match) return value;
+
+            const [, year, month, day] = match;
+            return new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)));
+          });
           const added = worksheet.addRow(Object.fromEntries(excelRow.map((value, index) => [`col${index}`, value])));
           added.getCell(1).numFmt = excelDateFormat; added.getCell(2).numFmt = excelDateFormat;
         });
