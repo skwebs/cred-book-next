@@ -4,7 +4,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { CreditCard, Eye, Pencil, ReceiptText, Wallet, X } from 'lucide-react';
 import type { Card, DashboardData, StateSetter } from './view-types';
 import { formatDateOnly } from '../../lib/date-utils';
-type Props = { [key: string]: any; activeCards: Card[]; cards: Card[]; dashboard: DashboardData | null; setSummaryExpanded: StateSetter<boolean>; setCardsExpanded: StateSetter<boolean>; onMakePaymentForCard: (card: Card) => void; onViewCardDetails: (card: Card) => void; onEditCardFromDues: (card: Card) => void; duesDetailsOpen?: boolean; duesRouteCardId?: number | null; duesRouteStatementId?: number | null; onCloseDuesDetails?: () => void };
+type Props = { [key: string]: any; activeCards: Card[]; cards: Card[]; dashboard: DashboardData | null; setSummaryExpanded: StateSetter<boolean>; setCardsExpanded: StateSetter<boolean>; onMakePaymentForCard: (card: Card) => void; onViewCardDetails: (card: Card, statementId?: number) => void; onEditCardFromDues: (card: Card) => void; duesDetailsOpen?: boolean; duesRouteCardId?: number | null; duesRouteStatementId?: number | null; onCloseDuesDetails?: () => void };
 
 function daysUntilDate(dateValue: unknown): number | null {
   const value = String(dateValue || '').slice(0, 10);
@@ -248,7 +248,11 @@ export default function DashboardView(props: Props) {
   const routeDuesDate = routeDuesStatements[0]?.due_date;
   const routeDuesStatus = routeDuesDate ? statementDueStatus(routeDuesDate) : null;
   const closeDuesDetails = () => onCloseDuesDetails?.();
-  const viewDuesCard = () => { if (routeDuesCard) onViewCardDetails(routeDuesCard); };
+  const viewDuesCard = () => {
+    if (!routeDuesCard) return;
+    const statement = routeDuesStatements[0];
+    onViewCardDetails(routeDuesCard, statement ? Number(statement.id) : undefined);
+  };
   const editDuesCard = () => {
     if (!routeDuesCard) return;
     onEditCardFromDues(routeDuesCard);
