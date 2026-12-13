@@ -17,31 +17,45 @@ export default function CardsPage() {
 
 function duesStatusLabel(card: RouteCard) {
   switch (card.dues_status) {
-    case 'overdue': return { label: `Overdue ${card.dues_status_days || 0} ${card.dues_status_days === 1 ? 'day' : 'days'}`, color: 'text-red-400' };
-    case 'due': return { label: card.dues_status_days === 0 ? 'Due today' : `Due in ${card.dues_status_days} ${card.dues_status_days === 1 ? 'day' : 'days'}`, color: 'text-amber-400' };
-    case 'partially_paid': return { label: 'Partially paid', color: 'text-amber-400' };
-    case 'fully_paid': { const paidDate = card.fully_paid_at ? new Date(String(card.fully_paid_at).replace(' ', 'T')) : null; const formatted = paidDate && !Number.isNaN(paidDate.getTime()) ? new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).format(paidDate) : null; return { label: formatted ? `Fully paid on ${formatted}` : 'Fully paid', color: 'text-emerald-400' }; }
-    default: return { label: 'No dues', color: 'text-neutral-400' };
+    case 'overdue': return { label: `Overdue ${card.dues_status_days || 0} ${card.dues_status_days === 1 ? 'day' : 'days'}`, color: 'text-red-700 dark:text-red-400' };
+    case 'due': return { label: card.dues_status_days === 0 ? 'Due today' : `Due in ${card.dues_status_days} ${card.dues_status_days === 1 ? 'day' : 'days'}`, color: 'text-amber-700 dark:text-amber-400' };
+    case 'partially_paid': return { label: 'Partially paid', color: 'text-amber-700 dark:text-amber-400' };
+    case 'fully_paid': { const paidDate = card.fully_paid_at ? new Date(String(card.fully_paid_at).replace(' ', 'T')) : null; const formatted = paidDate && !Number.isNaN(paidDate.getTime()) ? new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).format(paidDate) : null; return { label: formatted ? `Fully paid on ${formatted}` : 'Fully paid', color: 'text-emerald-700 dark:text-emerald-400' }; }
+    default: return { label: 'No dues', color: 'text-emerald-700 dark:text-emerald-400' };
   }
 }
 
+const cardStatusClasses = {
+  due: {
+    // Shared 135deg (top-left to bottom-right) gradient geometry in both themes.
+    card: 'bg-linear-to-br from-[#ffe0df] via-[#f1f2f5] to-[#e3eaf5] dark:from-[#54282c] dark:via-[#292b35] dark:to-[#171a22]',
+    icon: 'border-red-500/50 bg-red-50 text-red-700 dark:border-red-400/80 dark:bg-red-950/70 dark:text-red-300',
+  },
+  generated: {
+    card: 'bg-linear-to-br from-[#ffe7b6] via-[#f1f2f5] to-[#e3eaf5] dark:from-[#513a19] dark:via-[#292b35] dark:to-[#171a22]',
+    icon: 'border-amber-500/50 bg-amber-50 text-amber-700 dark:border-amber-400/80 dark:bg-amber-950/70 dark:text-amber-300',
+  },
+  zero: {
+    card: 'bg-linear-to-br from-[#c9f0df] via-[#edf1f2] to-[#e3eaf5] dark:from-[#124b3d] dark:via-[#26343b] dark:to-[#171a22]',
+    icon: 'border-emerald-600/50 bg-emerald-50 text-emerald-700 dark:border-emerald-400/80 dark:bg-emerald-950/70 dark:text-emerald-300',
+  },
+} as const;
+
 function CardRow({card,onOpen,onEdit,onDelete}:{card:RouteCard;onOpen:string;onEdit:string;onDelete:()=>void}) {
-  const status = duesStatusLabel(card);
-  // Border communicates whether the current-cycle statement exists and its bill amount.
+  const duesStatus = duesStatusLabel(card);
   const statementGenerated = card.current_cycle_statement_generated === true;
   const statementAmountMinor = Number(card.current_cycle_statement_amount_minor ?? 0);
-  const borderColor = !statementGenerated
-    ? 'card-list-border-due'
+  const cardStatus = !statementGenerated
+    ? 'due'
     : statementAmountMinor === 0
-      ? 'card-list-border-paid'
-      : 'card-list-border-generated';
-  const iconStatusColor = !statementGenerated
-    ? 'card-list-icon-due'
-    : statementAmountMinor === 0
-      ? 'card-list-icon-zero'
-      : 'card-list-icon-generated';
+      ? 'zero'
+      : 'generated';
+  const status = statementGenerated
+    ? duesStatus
+    : { label: 'Bill not generated', color: 'text-red-700 dark:text-red-400' };
+  const visual = cardStatusClasses[cardStatus];
   const cycleCountdown = getCycleCountdown(card.cycle_end);
-  return <article className={`card-list-shell rounded-2xl border ${borderColor} bg-neutral-900 p-3`}><div className="flex items-center gap-3"><Link to={onOpen} state={{cardOrigin:'card'}} className="flex min-w-0 flex-1 items-center gap-3 text-left"><span className={`flex h-11 w-11 shrink-0 items-center justify-center card-list-icon ${iconStatusColor} rounded-2xl`}><CreditCard size={20}/></span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold">{card.name}</span><span className="mt-0.5 block truncate text-xs text-neutral-500">{card.bank_name}{card.last4 ? ` · •••• ${card.last4}` : ''}</span></span><ChevronRight size={18} className="shrink-0 text-neutral-500"/></Link><ModalLink to={onEdit} aria-label={`Edit ${card.name}`} className="rounded-xl p-2 text-neutral-400 hover:bg-neutral-800"><Pencil size={16}/></ModalLink><button type="button" onClick={onDelete} aria-label={`Delete or archive ${card.name}`} className="rounded-xl p-2 text-neutral-500 hover:bg-red-950 hover:text-red-300"><Trash2 size={16}/></button></div><div className="mt-3 grid grid-cols-2 gap-2"><div className="card-list-amount-panel rounded-xl bg-neutral-800 p-2"><div className="text-sm font-bold">{money(card.dues_display_minor ?? card.dues_minor)}</div><div className={`mt-1 text-[10px] font-medium ${status.color}`}>{status.label}</div></div><div className="card-list-cycle-panel rounded-xl bg-neutral-800 p-2"><div className="text-sm font-bold">{money(card.current_minor)}</div><div className="mt-1 text-[10px] text-neutral-400">{cycleCountdown}</div></div></div></article>;
+  return <article className={`card-list-shell box-border rounded-2xl border border-slate-300/70 p-3 text-slate-900 shadow-sm shadow-slate-900/5 dark:border-white/10 dark:text-zinc-100 dark:shadow-none ${visual.card}`}> <div className="flex items-center gap-3"><Link to={onOpen} state={{cardOrigin:'card'}} className="flex min-w-0 flex-1 items-center gap-3 text-left"><span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border card-list-icon ${visual.icon}`}><CreditCard size={20}/></span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold">{card.name}</span><span className="mt-0.5 block truncate text-xs text-slate-600 dark:text-zinc-400">{card.bank_name}{card.last4 ? ` · •••• ${card.last4}` : ''}</span></span><ChevronRight size={18} className="shrink-0 text-slate-500 dark:text-zinc-400"/></Link><ModalLink to={onEdit} aria-label={`Edit ${card.name}`} className="rounded-xl p-2 text-slate-500 hover:bg-slate-200/70 dark:text-zinc-400 dark:hover:bg-zinc-800"><Pencil size={16}/></ModalLink><button type="button" onClick={onDelete} aria-label={`Delete or archive ${card.name}`} className="rounded-xl p-2 text-slate-500 hover:bg-red-100 hover:text-red-700 dark:text-zinc-400 dark:hover:bg-red-950 dark:hover:text-red-300"><Trash2 size={16}/></button></div><div className="mt-3 grid grid-cols-2 gap-2"><div className="rounded-xl border border-white/70 bg-white/85 p-2 shadow-sm shadow-slate-900/5 dark:border-white/5 dark:bg-zinc-950/75 dark:shadow-inner dark:shadow-black/20"><div className="text-sm font-bold">{money(card.dues_display_minor ?? card.dues_minor)}</div><div className={`mt-1 text-[10px] font-medium ${status.color}`}>{status.label}</div></div><div className="rounded-xl border border-white/70 bg-white/85 p-2 shadow-sm shadow-slate-900/5 dark:border-white/5 dark:bg-zinc-950/75 dark:shadow-inner dark:shadow-black/20"><div className="text-sm font-bold">{money(card.current_minor)}</div><div className="mt-1 text-[10px] text-slate-600 dark:text-zinc-400">{cycleCountdown}</div></div></div></article>;
 }
 
 
