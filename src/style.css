@@ -2478,55 +2478,6 @@ html[data-theme="light"] .app-loading{color-scheme:light;}
   }
 }
 
-/* Credit-card list: preserve the dark palette while giving light mode
-   stronger surface, text and status contrast. */
-.card-list-shell{border-width:2px}
-.card-list-border-due{border-color:rgba(239,68,68,.6)}
-.card-list-border-generated{border-color:rgba(245,158,11,.72)}
-.card-list-border-paid{border-color:rgba(16,185,129,.6)}
-.card-list-icon-generated{background:rgba(245,158,11,.16);color:#fbbf24}
-.card-list-icon-due{background:rgba(239,68,68,.16);color:#f87171}
-.card-list-icon-zero{background:rgba(16,185,129,.16);color:#34d399}
-/* Thin status-matched outline around the card icon container. */
-.card-list-icon-generated{border:1px solid rgba(245,158,11,.85)}
-.card-list-icon-due{border:1px solid rgba(239,68,68,.85)}
-.card-list-icon-zero{border:1px solid rgba(16,185,129,.85)}
-:root[data-theme="light"] .card-list-shell{background:#fff!important;box-shadow:0 1px 2px rgba(15,23,42,.06)}
-:root[data-theme="light"] .card-list-border-due{border-color:#dc2626!important}
-:root[data-theme="light"] .card-list-border-generated{border-color:#d97706!important}
-:root[data-theme="light"] .card-list-border-paid{border-color:#059669!important}
-:root[data-theme="light"] .card-list-amount-panel,
-:root[data-theme="light"] .card-list-cycle-panel{background:#e9eff7!important;border:1px solid #d8e1ed}
-:root[data-theme="light"] .card-list-shell .text-neutral-500{color:#475569!important}
-:root[data-theme="light"] .card-list-shell .text-neutral-400{color:#475569!important}
-:root[data-theme="light"] .card-list-shell .text-red-400{color:#b91c1c!important}
-:root[data-theme="light"] .card-list-shell .text-amber-400{color:#a16207!important}
-:root[data-theme="light"] .card-list-shell .text-emerald-400{color:#047857!important}
-:root[data-theme="light"] .card-list-icon-generated{background:#fff0d6!important;color:#a16207!important}
-:root[data-theme="light"] .card-list-icon-due{background:#fee2e2!important;color:#b91c1c!important}
-:root[data-theme="light"] .card-list-icon-zero{background:#dcfce7!important;color:#047857!important}
-:root[data-theme="light"] .card-list-icon-generated{border-color:#d97706!important}
-:root[data-theme="light"] .card-list-icon-due{border-color:#dc2626!important}
-:root[data-theme="light"] .card-list-icon-zero{border-color:#059669!important}
-
-/* Card-list status icons: keep statement-specific colors in dark mode too.
-   These selectors intentionally outrank the generic dark-theme icon rule above. */
-:root[data-theme="dark"] .card-list-icon.card-list-icon-generated {
-  background: rgba(245, 158, 11, .18) !important;
-  color: #fbbf24 !important;
-  border-color: #d97706 !important;
-}
-:root[data-theme="dark"] .card-list-icon.card-list-icon-due {
-  background: rgba(239, 68, 68, .18) !important;
-  color: #f87171 !important;
-  border-color: #dc2626 !important;
-}
-:root[data-theme="dark"] .card-list-icon.card-list-icon-zero {
-  background: rgba(16, 185, 129, .18) !important;
-  color: #34d399 !important;
-  border-color: #059669 !important;
-}
-
 /* Dashboard dues details sheet: explicit theme tokens prevent a white sheet
    from leaking into dark mode and keep neutral utility overrides predictable. */
 .dues-details-sheet{background:#fff!important;color:#0f172a!important;border-color:#e2e8f0!important}
