@@ -1472,16 +1472,6 @@ select:focus-visible {
   .sheet, .route-modal-surface, .selection-sheet { border-radius: 1.5rem !important; }
 }
 
-/* Card list icons must retain sufficient contrast on the light surface. */
-:root[data-theme="light"] .card-list-icon {
-  color: #6d28d9 !important;
-  background-color: #f3e8ff !important;
-}
-:root[data-theme="dark"] .card-list-icon {
-  color: #ddd6fe !important;
-  background-color: rgba(124, 58, 237, .18) !important;
-}
-
 
 /* Content-sized route detail modals. Keep short details compact; when the
    available viewport is exceeded, only the information region scrolls while
