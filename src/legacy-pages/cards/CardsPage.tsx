@@ -27,17 +27,23 @@ function duesStatusLabel(card: RouteCard) {
 
 const cardStatusClasses = {
   due: {
-    // Shared 135deg (top-left to bottom-right) gradient geometry in both themes.
+    // Shared 135deg gradient geometry in both themes.
     card: 'bg-linear-to-br from-[#ffe0df] from-0% via-[#f1f2f5] via-70% to-[#e3eaf5] to-100% dark:from-[#54282c] dark:from-0% dark:via-[#292b35] dark:via-70% dark:to-[#171a22] dark:to-100%',
     icon: 'border-red-500/50 bg-red-50 text-red-700 dark:border-red-400/80 dark:bg-red-950/70 dark:text-red-300',
+    duePanel: 'bg-[rgba(239,68,68,0.28)] dark:bg-[rgba(239,68,68,0.24)]',
+    cyclePanel: 'bg-[rgba(239,68,68,0.14)] dark:bg-[rgba(239,68,68,0.12)]',
   },
   generated: {
     card: 'bg-linear-to-br from-[#ffe7b6] from-0% via-[#f1f2f5] via-70% to-[#e3eaf5] to-100% dark:from-[#513a19] dark:from-0% dark:via-[#292b35] dark:via-70% dark:to-[#171a22] dark:to-100%',
     icon: 'border-amber-500/50 bg-amber-50 text-amber-700 dark:border-amber-400/80 dark:bg-amber-950/70 dark:text-amber-300',
+    duePanel: 'bg-[rgba(245,158,11,0.32)] dark:bg-[rgba(245,158,11,0.26)]',
+    cyclePanel: 'bg-[rgba(245,158,11,0.16)] dark:bg-[rgba(245,158,11,0.13)]',
   },
   zero: {
     card: 'bg-linear-to-br from-[#c9f0df] from-0% via-[#edf1f2] via-70% to-[#e3eaf5] to-100% dark:from-[#124b3d] dark:from-0% dark:via-[#26343b] dark:via-70% dark:to-[#171a22] dark:to-100%',
     icon: 'border-emerald-600/50 bg-emerald-50 text-emerald-700 dark:border-emerald-400/80 dark:bg-emerald-950/70 dark:text-emerald-300',
+    duePanel: 'bg-[rgba(16,185,129,0.28)] dark:bg-[rgba(16,185,129,0.24)]',
+    cyclePanel: 'bg-[rgba(16,185,129,0.14)] dark:bg-[rgba(16,185,129,0.12)]',
   },
 } as const;
 
@@ -55,7 +61,7 @@ function CardRow({card,onOpen,onEdit,onDelete}:{card:RouteCard;onOpen:string;onE
     : { label: 'Bill not generated', color: 'text-red-700 dark:text-red-400' };
   const visual = cardStatusClasses[cardStatus];
   const cycleCountdown = getCycleCountdown(card.cycle_end);
-  return <article className={`card-list-shell box-border rounded-2xl border border-slate-300/70 p-3 text-slate-900 shadow-sm shadow-slate-900/5 dark:border-white/10 dark:text-zinc-100 dark:shadow-none ${visual.card}`}> <div className="flex items-center gap-3"><Link to={onOpen} state={{cardOrigin:'card'}} className="flex min-w-0 flex-1 items-center gap-3 text-left"><span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border card-list-icon ${visual.icon}`}><CreditCard size={20}/></span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold">{card.name}</span><span className="mt-0.5 block truncate text-xs text-slate-600 dark:text-zinc-400">{card.bank_name}{card.last4 ? ` · •••• ${card.last4}` : ''}</span></span><ChevronRight size={18} className="shrink-0 text-slate-500 dark:text-zinc-400"/></Link><ModalLink to={onEdit} aria-label={`Edit ${card.name}`} className="rounded-xl p-2 text-slate-500 hover:bg-slate-200/70 dark:text-zinc-400 dark:hover:bg-zinc-800"><Pencil size={16}/></ModalLink><button type="button" onClick={onDelete} aria-label={`Delete or archive ${card.name}`} className="rounded-xl p-2 text-slate-500 hover:bg-red-100 hover:text-red-700 dark:text-zinc-400 dark:hover:bg-red-950 dark:hover:text-red-300"><Trash2 size={16}/></button></div><div className="mt-3 grid grid-cols-2 gap-2"><div className="rounded-xl border border-white/70 bg-white/85 p-2 shadow-sm shadow-slate-900/5 dark:border-white/5 dark:bg-zinc-950/75 dark:shadow-inner dark:shadow-black/20"><div className="text-sm font-bold">{money(card.dues_display_minor ?? card.dues_minor)}</div><div className={`mt-1 text-[10px] font-medium ${status.color}`}>{status.label}</div></div><div className="rounded-xl border border-white/70 bg-white/85 p-2 shadow-sm shadow-slate-900/5 dark:border-white/5 dark:bg-zinc-950/75 dark:shadow-inner dark:shadow-black/20"><div className="text-sm font-bold">{money(card.current_minor)}</div><div className="mt-1 text-[10px] text-slate-600 dark:text-zinc-400">{cycleCountdown}</div></div></div></article>;
+  return <article className={`card-list-shell box-border rounded-2xl border border-slate-300/70 p-3 text-slate-900 shadow-sm shadow-slate-900/5 dark:border-white/10 dark:text-zinc-100 dark:shadow-none ${visual.card}`}> <div className="flex items-center gap-3"><Link to={onOpen} state={{cardOrigin:'card'}} className="flex min-w-0 flex-1 items-center gap-3 text-left"><span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border card-list-icon ${visual.icon}`}><CreditCard size={20}/></span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold">{card.name}</span><span className="mt-0.5 block truncate text-xs text-slate-600 dark:text-zinc-400">{card.bank_name}{card.last4 ? ` · •••• ${card.last4}` : ''}</span></span><ChevronRight size={18} className="shrink-0 text-slate-500 dark:text-zinc-400"/></Link><ModalLink to={onEdit} aria-label={`Edit ${card.name}`} className="rounded-xl p-2 text-slate-500 hover:bg-slate-200/70 dark:text-zinc-400 dark:hover:bg-zinc-800"><Pencil size={16}/></ModalLink><button type="button" onClick={onDelete} aria-label={`Delete or archive ${card.name}`} className="rounded-xl p-2 text-slate-500 hover:bg-red-100 hover:text-red-700 dark:text-zinc-400 dark:hover:bg-red-950 dark:hover:text-red-300"><Trash2 size={16}/></button></div><div className="mt-3 grid grid-cols-2 gap-2"><div className="rounded-xl border border-white/55 p-2 shadow-sm shadow-slate-900/5 dark:border-white/10 dark:shadow-inner dark:shadow-black/20 ${visual.cyclePanel}"><div className="text-sm font-bold">{money(card.dues_display_minor ?? card.dues_minor)}</div><div className={`mt-1 text-[10px] font-medium ${status.color}`}>{status.label}</div></div><div className="rounded-xl border border-white/70 bg-white/85 p-2 shadow-sm shadow-slate-900/5 dark:border-white/5 dark:bg-zinc-950/75 dark:shadow-inner dark:shadow-black/20"><div className="text-sm font-bold">{money(card.current_minor)}</div><div className="mt-1 text-[10px] text-slate-600 dark:text-zinc-400">{cycleCountdown}</div></div></div></article>;
 }
 
 
