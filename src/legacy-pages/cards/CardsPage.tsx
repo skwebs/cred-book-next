@@ -28,15 +28,15 @@ function duesStatusLabel(card: RouteCard) {
 const cardStatusClasses = {
   due: {
     // Shared 135deg (top-left to bottom-right) gradient geometry in both themes.
-    card: 'bg-linear-to-br from-[#ffe0df] via-[#f1f2f5] to-[#e3eaf5] dark:from-[#54282c] dark:via-[#292b35] dark:to-[#171a22]',
+    card: 'bg-linear-to-br from-[#ffe0df] from-0% via-[#f1f2f5] via-70% to-[#e3eaf5] to-100% dark:from-[#54282c] dark:from-0% dark:via-[#292b35] dark:via-70% dark:to-[#171a22] dark:to-100%',
     icon: 'border-red-500/50 bg-red-50 text-red-700 dark:border-red-400/80 dark:bg-red-950/70 dark:text-red-300',
   },
   generated: {
-    card: 'bg-linear-to-br from-[#ffe7b6] via-[#f1f2f5] to-[#e3eaf5] dark:from-[#513a19] dark:via-[#292b35] dark:to-[#171a22]',
+    card: 'bg-linear-to-br from-[#ffe7b6] from-0% via-[#f1f2f5] via-70% to-[#e3eaf5] to-100% dark:from-[#513a19] dark:from-0% dark:via-[#292b35] dark:via-70% dark:to-[#171a22] dark:to-100%',
     icon: 'border-amber-500/50 bg-amber-50 text-amber-700 dark:border-amber-400/80 dark:bg-amber-950/70 dark:text-amber-300',
   },
   zero: {
-    card: 'bg-linear-to-br from-[#c9f0df] via-[#edf1f2] to-[#e3eaf5] dark:from-[#124b3d] dark:via-[#26343b] dark:to-[#171a22]',
+    card: 'bg-linear-to-br from-[#c9f0df] from-0% via-[#edf1f2] via-70% to-[#e3eaf5] to-100% dark:from-[#124b3d] dark:from-0% dark:via-[#26343b] dark:via-70% dark:to-[#171a22] dark:to-100%',
     icon: 'border-emerald-600/50 bg-emerald-50 text-emerald-700 dark:border-emerald-400/80 dark:bg-emerald-950/70 dark:text-emerald-300',
   },
 } as const;
