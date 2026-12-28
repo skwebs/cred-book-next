@@ -44,7 +44,7 @@ export function selectNonOverlappingStatements(statements = []) {
     for (const statement of ranked) {
       const start = String(statement.cycle_start || '').slice(0, 10);
       const end = String(statement.cycle_end || '').slice(0, 10);
-      if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(start) || !/^\\d{4}-\\d{2}-\\d{2}$/.test(end) || start > end) continue;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !/^\d{4}-\d{2}-\d{2}$/.test(end) || start > end) continue;
       const overlaps = accepted.some(existing => start <= String(existing.cycle_end).slice(0, 10) && end >= String(existing.cycle_start).slice(0, 10));
       if (!overlaps) accepted.push(statement);
     }
