@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { cycleFor, cycleForDeliveryDate, datesForStoredCycle, isCurrentMonthCycle, isStatementGeneratedInMonth, calculateStatementTotals, calculateOutstandingBreakdown, budgetAttributionDate, isBudgetAttributedToMonth, upcomingBillAmountMinor, calculateUpcomingBills } from '../api/billing.js';
+import { cycleFor, cycleForDeliveryDate, datesForStoredCycle, selectNonOverlappingStatements, isCurrentMonthCycle, isStatementGeneratedInMonth, calculateStatementTotals, calculateOutstandingBreakdown, budgetAttributionDate, isBudgetAttributedToMonth, upcomingBillAmountMinor, calculateUpcomingBills } from '../api/billing.js';
 const end={billing_rule:'end',billing_day:15,due_days:20};
 assert.deepEqual(cycleFor(end,'2026-11-15'),{start:'2026-10-16',end:'2026-11-15',statement_date:'2026-11-16',due_date:'2026-12-05'});
 assert.deepEqual(cycleFor(end,'2026-11-16'),{start:'2026-11-16',end:'2026-12-15',statement_date:'2026-12-16',due_date:'2027-01-04'});
@@ -198,3 +198,18 @@ assert.equal(upcomingItems.find(item => item.card.id === 1)?.cycleEnd, '2026-11-
 assert.equal(upcomingItems.find(item => item.card.id === 3)?.cycleEnd, '2026-11-30');
 console.log('Upcoming Bills two-sum regression passed: generated ₹3,401.69 + pending ₹9,114.87 = ₹12,516.56.');
 
+
+// Slice CC regression: the two historical rows overlap and contain the same
+// settlement transactions. Keep the original record; exclude the later duplicate.
+const sliceOverlappingStatements = [
+  {id:20439,card_id:3,cycle_start:'2026-11-13',cycle_end:'2026-12-12',created_at:'2026-12-13 00:25:15',amount_minor:142200},
+  {id:24490,card_id:3,cycle_start:'2026-11-14',cycle_end:'2026-12-13',created_at:'2026-12-20 04:38:59',amount_minor:142200},
+];
+assert.deepEqual(selectNonOverlappingStatements(sliceOverlappingStatements).map(statement=>statement.id),[20439]);
+assert.equal(selectNonOverlappingStatements(sliceOverlappingStatements).reduce((sum, statement)=>sum+statement.amount_minor,0),142200);
+// Preserve a confirmed/paid/locked statement over an older unconfirmed duplicate.
+assert.deepEqual(selectNonOverlappingStatements([
+  {...sliceOverlappingStatements[0],is_locked:false,confirmed_at:null,paid_minor:0},
+  {...sliceOverlappingStatements[1],is_locked:true,confirmed_at:'2026-12-21',paid_minor:1000},
+]).map(statement=>statement.id),[24490]);
+console.log('Overlapping statement regression passed: duplicate cycles excluded and confirmed/paid/locked records preserved.');
