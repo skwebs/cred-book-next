@@ -18,6 +18,41 @@ export function datesForStoredCycle(card, cycleStart, cycleEnd) {
   return { statement_date: cycle.statement_date, due_date: cycle.due_date };
 }
 
+/**
+ * Select a non-overlapping statement ledger per card. Historical duplicate/legacy
+ * rows must not charge the same settlement period twice. Preserve the strongest
+ * existing ledger record first (locked, confirmed, allocated), then the oldest
+ * record so a later accidental duplicate cannot replace the original statement.
+ */
+export function selectNonOverlappingStatements(statements = []) {
+  const groups = new Map();
+  for (const statement of statements) {
+    const key = Number(statement.card_id ?? 0);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(statement);
+  }
+  const selected = [];
+  for (const group of groups.values()) {
+    const ranked = [...group].sort((a, b) => {
+      const priority = item => (item.is_locked ? 4 : 0) + (item.confirmed_at ? 2 : 0) + (Number(item.paid_minor || 0) > 0 ? 1 : 0);
+      const difference = priority(b) - priority(a);
+      if (difference) return difference;
+      const created = String(a.created_at || '').localeCompare(String(b.created_at || ''));
+      return created || Number(a.id || 0) - Number(b.id || 0);
+    });
+    const accepted = [];
+    for (const statement of ranked) {
+      const start = String(statement.cycle_start || '').slice(0, 10);
+      const end = String(statement.cycle_end || '').slice(0, 10);
+      if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(start) || !/^\\d{4}-\\d{2}-\\d{2}$/.test(end) || start > end) continue;
+      const overlaps = accepted.some(existing => start <= String(existing.cycle_end).slice(0, 10) && end >= String(existing.cycle_start).slice(0, 10));
+      if (!overlaps) accepted.push(statement);
+    }
+    selected.push(...accepted);
+  }
+  return selected.sort((a, b) => String(b.cycle_end || '').localeCompare(String(a.cycle_end || '')) || Number(b.id || 0) - Number(a.id || 0));
+}
+
 /** True when the statement was generated in the selected reporting month.
  * Monthly billed totals are attributed by statement_date, not cycle_start or due_date.
  */
