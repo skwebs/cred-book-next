@@ -1,16 +1,40 @@
 import assert from 'node:assert/strict';
-import { cycleFor, cycleForDeliveryDate, datesForStoredCycle, isCurrentMonthCycle, isStatementGeneratedInMonth, calculateStatementTotals, calculateOutstandingBreakdown, budgetAttributionDate, isBudgetAttributedToMonth, upcomingBillAmountMinor, calculateUpcomingBills } from '../api/billing.js';
+import { cycleFor, cycleForDeliveryDate, datesForStoredCycle, selectNonOverlappingStatements, isCurrentMonthCycle, isStatementGeneratedInMonth, calculateStatementTotals, calculateOutstandingBreakdown, budgetAttributionDate, isBudgetAttributedToMonth, upcomingBillAmountMinor, calculateUpcomingBills } from '../api/billing.js';
 const end={billing_rule:'end',billing_day:15,due_days:20};
-assert.deepEqual(cycleFor(end,'2026-11-15'),{start:'2026-10-16',end:'2026-11-15',statement_date:'2026-11-16',due_date:'2026-12-05'});
-assert.deepEqual(cycleFor(end,'2026-11-16'),{start:'2026-11-16',end:'2026-12-15',statement_date:'2026-12-16',due_date:'2027-01-04'});
+assert.deepEqual(cycleFor(end,'2026-11-15'),{start:'2026-10-16',end:'2026-11-15',statement_date:'2026-11-16',due_date:'2026-12-06'});
+assert.deepEqual(cycleFor(end,'2026-11-16'),{start:'2026-11-16',end:'2026-12-15',statement_date:'2026-12-16',due_date:'2027-01-05'});
 const start={billing_rule:'start',billing_day:15,due_days:20};
-assert.deepEqual(cycleFor(start,'2026-11-14'),{start:'2026-10-15',end:'2026-11-14',statement_date:'2026-11-15',due_date:'2026-12-04'});
-assert.deepEqual(cycleFor(start,'2026-11-15'),{start:'2026-11-15',end:'2026-12-14',statement_date:'2026-12-15',due_date:'2027-01-03'});
+assert.deepEqual(cycleFor(start,'2026-11-14'),{start:'2026-10-15',end:'2026-11-14',statement_date:'2026-11-15',due_date:'2026-12-06'});
+assert.deepEqual(cycleFor(start,'2026-11-15'),{start:'2026-11-15',end:'2026-12-14',statement_date:'2026-12-15',due_date:'2027-01-05'});
 const end31={billing_rule:'end',billing_day:31,due_days:0};
-assert.deepEqual(cycleFor(end31,'2024-02-29'),{start:'2024-02-01',end:'2024-02-29',statement_date:'2024-03-01',due_date:'2024-02-29'});
-assert.deepEqual(cycleFor(end31,'2024-03-01'),{start:'2024-03-01',end:'2024-03-31',statement_date:'2024-04-01',due_date:'2024-03-31'});
+assert.deepEqual(cycleFor(end31,'2024-02-29'),{start:'2024-02-01',end:'2024-02-29',statement_date:'2024-03-01',due_date:'2024-03-01'});
+assert.deepEqual(cycleFor(end31,'2024-03-01'),{start:'2024-03-01',end:'2024-03-31',statement_date:'2024-04-01',due_date:'2024-04-01'});
 console.log('Billing tests passed: start/end conventions, generation date, month rollover, leap-year boundaries.');
+assert.deepEqual(cycleFor({billing_rule:'start',billing_day:13,due_days:15},'2026-11-13'),{
+  start:'2026-11-13',end:'2026-12-12',statement_date:'2026-12-13',due_date:'2026-12-28'
+});
+assert.deepEqual(cycleFor({billing_rule:'end',billing_day:13,due_days:15},'2026-11-13'),{
+  start:'2026-10-14',end:'2026-11-13',statement_date:'2026-11-14',due_date:'2026-11-29'
+});
 
+
+
+const sliceOverlappingStatements = [
+  {id:20439,card_id:3,cycle_start:'2026-11-13',cycle_end:'2026-12-12',created_at:'2026-12-13 00:25:15',amount_minor:142200},
+  {id:24490,card_id:3,cycle_start:'2026-11-14',cycle_end:'2026-12-13',created_at:'2026-12-20 04:38:59',amount_minor:142200},
+];
+assert.deepEqual(selectNonOverlappingStatements(sliceOverlappingStatements).map(statement=>statement.id),[20439]);
+const protectedOverlap = [
+  {id:10,card_id:4,cycle_start:'2026-11-01',cycle_end:'2026-11-30',created_at:'2026-11-01',amount_minor:1000},
+  {id:11,card_id:4,cycle_start:'2026-11-15',cycle_end:'2026-12-14',created_at:'2026-11-15',is_locked:true,amount_minor:2000},
+];
+assert.deepEqual(selectNonOverlappingStatements(protectedOverlap).map(statement=>statement.id),[11]);
+const independentCards = [
+  {id:20,card_id:5,cycle_start:'2026-11-01',cycle_end:'2026-11-30'},
+  {id:21,card_id:6,cycle_start:'2026-11-15',cycle_end:'2026-12-14'},
+];
+assert.equal(selectNonOverlappingStatements(independentCards).length,2);
+console.log('Statement overlap tests passed: canonical row selection, protected-row priority, and per-card isolation.');
 // Upcoming Bills selection is based on effective delivery/cycle-start month,
 // independently of statement generation month and due month.
 const upcomingStartRule = cycleFor({billing_rule:'start',billing_day:15,due_days:20},'2027-01-01');
@@ -28,7 +52,7 @@ console.log('Upcoming Bills delivery-month tests passed: start-of-day, end-of-da
 
 // Dashboard overview attribution: statement generation month, not cycle-end month.
 const hdfcOctober = cycleFor({billing_rule:'start',billing_day:1,due_days:20},'2026-10-15');
-assert.deepEqual(hdfcOctober,{start:'2026-10-01',end:'2026-10-31',statement_date:'2026-11-01',due_date:'2026-11-20'});
+assert.deepEqual(hdfcOctober,{start:'2026-10-01',end:'2026-10-31',statement_date:'2026-11-01',due_date:'2026-11-21'});
 assert.equal(isStatementGeneratedInMonth(hdfcOctober.statement_date,'2026-11'),true);
 assert.equal(isCurrentMonthCycle(hdfcOctober,'2026-11'),false);
 const novemberOngoing = cycleFor({billing_rule:'start',billing_day:1,due_days:20},'2026-11-16');
@@ -42,7 +66,7 @@ assert.equal(isStatementGeneratedInMonth(axisOctober.statement_date,'2026-11'),t
 assert.equal(isStatementGeneratedInMonth(hdfcOctober.statement_date,'2026-11'),true);
 // A statement generated on 16 Nov belongs to November even when due in December.
 const indusNovember = cycleFor({billing_rule:'end',billing_day:15,due_days:20},'2026-11-15');
-assert.deepEqual(indusNovember,{start:'2026-10-16',end:'2026-11-15',statement_date:'2026-11-16',due_date:'2026-12-05'});
+assert.deepEqual(indusNovember,{start:'2026-10-16',end:'2026-11-15',statement_date:'2026-11-16',due_date:'2026-12-06'});
 assert.equal(isStatementGeneratedInMonth(indusNovember.statement_date,'2026-11'),true);
 assert.equal(isStatementGeneratedInMonth(indusNovember.statement_date,'2026-12'),false);
 console.log('Dashboard attribution tests passed: statement-generation month, including bills due next month.');
@@ -50,15 +74,15 @@ console.log('Dashboard attribution tests passed: statement-generation month, inc
 
 // HDFC-style month-end card: 31 Oct closes at end of day, statement is generated 1 Nov.
 const hdfcEndOfDay = cycleFor({billing_rule:'end',billing_day:31,due_days:20},'2026-10-31');
-assert.deepEqual(hdfcEndOfDay,{start:'2026-10-01',end:'2026-10-31',statement_date:'2026-11-01',due_date:'2026-11-20'});
+assert.deepEqual(hdfcEndOfDay,{start:'2026-10-01',end:'2026-10-31',statement_date:'2026-11-01',due_date:'2026-11-21'});
 
 // Statement-centric dashboard totals: statement month owns the immutable billed value;
 // outstanding carries across months and includes partial/overdue balances until paid.
 const ledger = [
   {id:1,statement_date:'2026-10-01',due_date:'2026-10-20',bill_amount_minor:50000,outstanding_minor:5000},
-  {id:2,statement_date:'2026-11-01',due_date:'2026-11-20',bill_amount_minor:100000,outstanding_minor:25000},
-  {id:3,statement_date:'2026-11-16',due_date:'2026-12-05',bill_amount_minor:21000,outstanding_minor:21000},
-  {id:4,statement_date:'2026-11-20',due_date:'2026-12-10',bill_amount_minor:70000,outstanding_minor:70000},
+  {id:2,statement_date:'2026-11-01',due_date:'2026-11-21',bill_amount_minor:100000,outstanding_minor:25000},
+  {id:3,statement_date:'2026-11-16',due_date:'2026-12-06',bill_amount_minor:21000,outstanding_minor:21000},
+  {id:4,statement_date:'2026-11-20',due_date:'2026-12-11',bill_amount_minor:70000,outstanding_minor:70000},
 ];
 assert.deepEqual(calculateStatementTotals(ledger,'2026-11','2026-11-17'),{
   billedMinor:121000,
@@ -81,8 +105,8 @@ console.log('Statement ledger tests passed: immutable billed totals, partial pay
 // current month; historical is prior carry-forward plus current month exactly once.
 const dashboardLedger = [
   {id:'oct',statement_date:'2026-10-01',due_date:'2026-10-20',outstanding_minor:5000},
-  {id:'nov',statement_date:'2026-11-01',due_date:'2026-11-20',outstanding_minor:21000},
-  {id:'dec',statement_date:'2026-12-01',due_date:'2026-12-21',outstanding_minor:221719},
+  {id:'nov',statement_date:'2026-11-01',due_date:'2026-11-21',outstanding_minor:21000},
+  {id:'dec',statement_date:'2026-12-01',due_date:'2026-12-22',outstanding_minor:221719},
   {id:'future',statement_date:'2027-01-01',due_date:'2027-01-21',outstanding_minor:99900},
 ];
 assert.deepEqual(calculateOutstandingBreakdown(dashboardLedger,'2026-11','2026-12-01'),{
@@ -113,7 +137,7 @@ console.log('Dashboard outstanding preference tests passed: prior/current split,
 // previous INSERT ... ON CONFLICT DO NOTHING path never updated their metadata.
 const hdfcCard = {billing_rule:'end',billing_day:31,due_days:20};
 assert.deepEqual(datesForStoredCycle(hdfcCard,'2026-10-01','2026-10-31'),{
-  statement_date:'2026-11-01', due_date:'2026-11-20'
+  statement_date:'2026-11-01', due_date:'2026-11-21'
 });
 assert.equal(datesForStoredCycle(hdfcCard,'2026-10-01','2026-11-30'),null,
   'Do not rewrite historical cycles that no longer match the current card rule');
@@ -153,7 +177,7 @@ console.log('Upcoming Bills amount tests passed: generated outstanding vs pendin
 // transaction cycle. Match the generated statement by cycle boundaries rather
 // than incorrectly selecting the Nov/Dec live cycle and showing its ₹765.67 spend.
 const hdfcDeliveryCycle = cycleForDeliveryDate({billing_rule:'start',billing_day:1,due_days:20},'2026-12-01');
-assert.deepEqual(hdfcDeliveryCycle,{start:'2026-11-01',end:'2026-11-30',statement_date:'2026-12-01',due_date:'2026-12-20'});
+assert.deepEqual(hdfcDeliveryCycle,{start:'2026-11-01',end:'2026-11-30',statement_date:'2026-12-01',due_date:'2026-12-21'});
 const hdfcGeneratedStatement = {id:42,card_id:3,cycle_start:'2026-11-01',cycle_end:'2026-11-30',outstanding_minor:221719};
 const hdfcLiveCycleTransactions = [{amount_minor:76567}];
 assert.equal(

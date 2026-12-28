@@ -803,7 +803,7 @@ function AppShell() {
     :'';
   const overviewDefaultIndex=lastBillingAvailabilityDate&&todayForOverview>=lastBillingAvailabilityDate?1:0;
   const overviewCardScheduleKey=activeCards.map(card=>`${card.id}:${card.billing_day}:${card.billing_rule}`).sort().join('|');
-  const followingBudgetSpend=txns.reduce((sum,t)=>{const card=activeCards.find(c=>c.id===t.card_id);if(!card||!t.settlement_date)return sum;const cycle=cycleFor(card,t.settlement_date);const attributionDate=card.budget_attribution==='due'?shiftIsoDate(cycle.end,Number(card.due_days)||0):shiftIsoDate(cycle.end,1);return attributionDate.slice(0,7)===followingBudgetMonth?sum+t.amount_minor:sum},0);
+  const followingBudgetSpend=txns.reduce((sum,t)=>{const card=activeCards.find(c=>c.id===t.card_id);if(!card||!t.settlement_date)return sum;const cycle=cycleFor(card,t.settlement_date);const attributionDate=card.budget_attribution==='due'?shiftIsoDate(shiftIsoDate(cycle.end,1),Number(card.due_days)||0):shiftIsoDate(cycle.end,1);return attributionDate.slice(0,7)===followingBudgetMonth?sum+t.amount_minor:sum},0);
   // Upcoming Bills is intentionally calculated as two independent sums:
   // generated statement outstanding for statements delivered this month, plus
   // current-cycle spend for this month's delivery dates with no statement yet.
