@@ -117,15 +117,79 @@ async function allocatePayment(paymentId,cardId,amount,paidAt,client: InstanceTy
 }
 async function rebalanceCardPayments(cardId){const client=await db().connect();try{await client.query('BEGIN');await client.query('DELETE FROM payment_allocations WHERE payment_id IN (SELECT id FROM bill_payments WHERE card_id=$1)',[cardId]);const ps=(await client.query('SELECT id,amount_minor,paid_at::text paid_at FROM bill_payments WHERE card_id=$1 AND deleted_at IS NULL ORDER BY paid_at,id',[cardId])).rows;for(const p of ps)await allocatePayment(p.id,cardId,minor(p.amount_minor),p.paid_at,client);await client.query('COMMIT');}catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}}
 async function ensurePaymentAllocationPolicy(){if(paymentAllocationPolicyReady)return;const client=await db().connect();try{await client.query('BEGIN');await client.query('SELECT pg_advisory_xact_lock($1)',[2026111701]);const current=(await client.query("SELECT setting_value FROM app_settings WHERE setting_key='payment_allocation_policy_version' FOR UPDATE")).rows[0]?.setting_value;if(current!=='2'){const cards=(await client.query('SELECT id FROM credit_cards ORDER BY id')).rows;for(const card of cards)await rebalanceCardPayments(Number(card.id));await client.query("INSERT INTO app_settings(setting_key,setting_value) VALUES('payment_allocation_policy_version','2') ON CONFLICT(setting_key) DO UPDATE SET setting_value=EXCLUDED.setting_value,updated_at=CURRENT_TIMESTAMP");}await client.query('COMMIT');paymentAllocationPolicyReady=true;}catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}}
-async function ensureStatements(cardId: number | null = null){const cards=await rows(`SELECT * FROM credit_cards WHERE active=TRUE ${cardId?'AND id=$1':''}`,cardId?[cardId]:[]);const today=new Date().toLocaleDateString('en-CA',{timeZone:process.env.APP_TIME_ZONE||'Asia/Kolkata'});for(const c of cards){let changed=false;const first=(await rows('SELECT MIN(settlement_date)::text first_date FROM transactions WHERE card_id=$1',[c.id]))[0]?.first_date;if(first){let cursor=cycleFor(c,first).start;for(let i=0;i<240;i++){const cy=cycleFor(c,cursor);if(cy.end>=today)break;const total=minor((await rows('SELECT COALESCE(SUM(amount_minor),0)::bigint amount FROM transactions WHERE card_id=$1 AND settlement_date BETWEEN $2 AND $3',[c.id,cy.start,cy.end]))[0].amount);// Every completed billing cycle gets a statement, including zero-value cycles.
-      // Without this row the card summary falls back to an older paid statement.
-      const ins=await db().query(`INSERT INTO statements(card_id,cycle_start,cycle_end,statement_date,due_date,amount_minor) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(card_id,cycle_start,cycle_end) DO NOTHING`,[c.id,cy.start,cy.end,cy.statement_date,cy.due_date,total]);if(ins.rowCount)changed=true;const upd=await db().query(`UPDATE statements SET amount_minor=$4,confirmed_at=NULL WHERE card_id=$1 AND cycle_start=$2 AND cycle_end=$3 AND is_locked=FALSE AND amount_minor<>$4`,[c.id,cy.start,cy.end,total]);if(upd.rowCount)changed=true;const nextCursor=new Date(`${cy.end}T00:00:00Z`);nextCursor.setUTCDate(nextCursor.getUTCDate()+1);cursor=nextCursor.toISOString().slice(0,10);}}
-    const reconciled=await db().query(`UPDATE statements s SET amount_minor=COALESCE((SELECT SUM(t.amount_minor) FROM transactions t WHERE t.card_id=s.card_id AND t.settlement_date BETWEEN s.cycle_start AND s.cycle_end),0),confirmed_at=NULL WHERE s.card_id=$1 AND s.is_locked=FALSE AND s.amount_minor<>COALESCE((SELECT SUM(t.amount_minor) FROM transactions t WHERE t.card_id=s.card_id AND t.settlement_date BETWEEN s.cycle_start AND s.cycle_end),0)`,[c.id]);if(reconciled.rowCount)changed=true;
-    // Older app versions could create a statement with correct cycle dates but
-    // stale statement_date/due_date. INSERT ... ON CONFLICT DO NOTHING does not
-    // repair those fields, so reconcile them from the card's canonical rule.
-    // Only repair rows whose existing cycle boundaries still match the current
-    // card configuration; do not rewrite history after a billing-rule change.
+async function ensureStatements(cardId: number | null = null){
+  const cards=await rows(`SELECT * FROM credit_cards WHERE active=TRUE ${cardId?'AND id=$1':''}`,cardId?[cardId]:[]);
+  const today=new Date().toLocaleDateString('en-CA',{timeZone:process.env.APP_TIME_ZONE||'Asia/Kolkata'});
+  for(const c of cards){
+    let changed=false;
+    const first=(await rows('SELECT MIN(settlement_date)::text first_date FROM transactions WHERE card_id=$1',[c.id]))[0]?.first_date;
+    if(first){
+      // Generate the same completed cycles in memory, then persist them in one
+      // set-based query. The previous implementation made up to 240 separate
+      // SUM + INSERT + UPDATE round trips per card on every bootstrap request.
+      const cycleStarts:string[]=[];
+      const cycleEnds:string[]=[];
+      const statementDates:string[]=[];
+      const dueDates:string[]=[];
+      let cursor=cycleFor(c,first).start;
+      for(let i=0;i<240;i++){
+        const cycle=cycleFor(c,cursor);
+        if(cycle.end>=today)break;
+        cycleStarts.push(cycle.start);
+        cycleEnds.push(cycle.end);
+        statementDates.push(cycle.statement_date);
+        dueDates.push(cycle.due_date);
+        const nextCursor=new Date(`${cycle.end}T00:00:00Z`);
+        nextCursor.setUTCDate(nextCursor.getUTCDate()+1);
+        cursor=nextCursor.toISOString().slice(0,10);
+      }
+      if(cycleStarts.length){
+        const inserted=await db().query(`
+          WITH cycles AS (
+            SELECT * FROM unnest($2::date[],$3::date[],$4::date[],$5::date[])
+              AS x(cycle_start,cycle_end,statement_date,due_date)
+          ),
+          totals AS (
+            SELECT cy.cycle_start,cy.cycle_end,cy.statement_date,cy.due_date,
+                   COALESCE(SUM(t.amount_minor),0)::bigint AS amount_minor
+            FROM cycles cy
+            LEFT JOIN transactions t
+              ON t.card_id=$1
+             AND t.settlement_date BETWEEN cy.cycle_start AND cy.cycle_end
+            GROUP BY cy.cycle_start,cy.cycle_end,cy.statement_date,cy.due_date
+          )
+          INSERT INTO statements(card_id,cycle_start,cycle_end,statement_date,due_date,amount_minor)
+          SELECT $1,cycle_start,cycle_end,statement_date,due_date,amount_minor
+          FROM totals
+          ON CONFLICT(card_id,cycle_start,cycle_end) DO NOTHING
+        `,[c.id,cycleStarts,cycleEnds,statementDates,dueDates]);
+        if(inserted.rowCount)changed=true;
+      }
+    }
+
+    // Reconcile every unlocked stored statement in one database operation.
+    const reconciled=await db().query(`
+      UPDATE statements s
+      SET amount_minor=COALESCE((
+        SELECT SUM(t.amount_minor)
+        FROM transactions t
+        WHERE t.card_id=s.card_id
+          AND t.settlement_date BETWEEN s.cycle_start AND s.cycle_end
+      ),0),
+      confirmed_at=NULL
+      WHERE s.card_id=$1
+        AND s.is_locked=FALSE
+        AND s.amount_minor<>COALESCE((
+          SELECT SUM(t.amount_minor)
+          FROM transactions t
+          WHERE t.card_id=s.card_id
+            AND t.settlement_date BETWEEN s.cycle_start AND s.cycle_end
+        ),0)
+    `,[c.id]);
+    if(reconciled.rowCount)changed=true;
+
+    // Repair delivery/due dates only where stored cycle boundaries still match
+    // the current billing rule. Preserve historical dates after rule changes.
     const stored=await rows('SELECT id,cycle_start::text cycle_start,cycle_end::text cycle_end,statement_date::text statement_date,due_date::text due_date FROM statements WHERE card_id=$1',[c.id]);
     let datesChanged=false;
     for(const statement of stored){
@@ -137,10 +201,10 @@ async function ensureStatements(cardId: number | null = null){const cards=await 
       }
     }
     if(datesChanged)changed=true;
-    // Payment eligibility depends on statement generation date. Rebuild card
-    // allocations after repairing dates so payments are attached to the same
-    // generated statements used by monthly billed/outstanding calculations.
-    if(changed)await rebalanceCardPayments(Number(c.id));}await ensurePaymentAllocationPolicy();}
+    if(changed)await rebalanceCardPayments(Number(c.id));
+  }
+  await ensurePaymentAllocationPolicy();
+}
 async function settingMap(){const rs=await rows("SELECT setting_key,setting_value FROM app_settings WHERE setting_key IN ('monthly_budget_minor','categories_json','outstanding_display_mode','payment_allocation_policy','default_transaction_card_id','default_transaction_payment_method','default_transaction_upi_app_id')");const m=Object.fromEntries(rs.map(r=>[r.setting_key,r.setting_value]));let categories;try{categories=JSON.parse(m.categories_json||'[]')}catch{categories=[]}if(!Array.isArray(categories)||!categories.length)categories=defaultCategories;const txnCardId=Number(m.default_transaction_card_id)||null;const requestedCardIds=[txnCardId].filter((id):id is number=>id!==null);const activeCardRows=requestedCardIds.length?await rows('SELECT id FROM credit_cards WHERE active=TRUE AND id=ANY($1::bigint[])',[requestedCardIds]):[];const activeCardIds=new Set(activeCardRows.map((card:any)=>Number(card.id)));const requestedAppId=Number(m.default_transaction_upi_app_id)||null;const activeApp=requestedAppId?(await rows('SELECT id FROM upi_apps WHERE id=$1 AND active=TRUE',[requestedAppId]))[0]:null;return {monthly_budget_minor:Number(m.monthly_budget_minor||0),categories,outstanding_display_mode:['monthly','historical','both'].includes(m.outstanding_display_mode)?m.outstanding_display_mode:'both',payment_allocation_policy:m.payment_allocation_policy==='all_fifo'?'all_fifo':'generated_by_payment_date',default_transaction_card_id:txnCardId!==null&&activeCardIds.has(txnCardId)?txnCardId:null,default_transaction_payment_method:['upi','online','swipe'].includes(m.default_transaction_payment_method)?m.default_transaction_payment_method:null,default_transaction_upi_app_id:activeApp?requestedAppId:null};}
 async function txnRows(where: string = '',params: any[] = [],limit: number | null = null){const sql=`SELECT t.id,t.card_id,c.name card_name,t.particular,t.category,t.tags,t.amount_minor,t.txn_at,t.settlement_date,t.payment_method,t.upi_app_id,t.upi_app_name,t.notes,CASE WHEN t.attachment_key<>'' THEN 1 ELSE 0 END has_attachment FROM transactions t JOIN credit_cards c ON c.id=t.card_id ${where} ORDER BY t.txn_at DESC,t.id DESC ${limit?'LIMIT '+limit:''}`;return rows(sql,params);}
 async function dashboard(){
